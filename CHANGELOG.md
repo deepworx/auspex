@@ -1,20 +1,6 @@
 # Changelog
 
-Every release has an entry, newest first. Each entry states the **minimum schema version**: the highest `schema/` file number that must be applied before rolling out that release. Roll out by applying the schema first, then the writers (see [docs/warehouse.md](docs/warehouse.md#upgrading)).
-
-Template for a release:
-
-```markdown
-## vX.Y.Z (YYYY-MM-DD)
-
-Minimum schema version: N
-
-### Schema
-- `00000N_<description>.up.sql`: what it adds. "None" when the release ships no new file.
-
-### Changes
-- ...
-```
+Every release has an entry, newest first. Release Please writes the entries from conventional commits. Each entry also states the **minimum schema version**: the highest `schema/` file number that must be applied before rolling out that release. Roll out by applying the schema first, then the writers (see [docs/warehouse.md](docs/warehouse.md#upgrading)). [docs/releasing.md](docs/releasing.md) describes how the minimum schema version gets into each entry.
 
 ## Unreleased
 
