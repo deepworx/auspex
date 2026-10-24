@@ -1,4 +1,5 @@
 {{- $ca := .Values.clickhouse.ca }}
+{{- $alsTLSSecret := include "auspex.alsTLSSecretName" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -117,6 +118,11 @@ spec:
               mountPath: /etc/auspex/clickhouse-ca
               readOnly: true
             {{- end }}
+            {{- if $alsTLSSecret }}
+            - name: als-tls
+              mountPath: /etc/auspex/als-tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -143,4 +149,9 @@ spec:
             items:
               - key: {{ $ca.key }}
                 path: ca.crt
+        {{- end }}
+        {{- if $alsTLSSecret }}
+        - name: als-tls
+          secret:
+            secretName: {{ $alsTLSSecret }}
         {{- end }}

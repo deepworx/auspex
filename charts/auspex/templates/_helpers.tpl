@@ -50,11 +50,31 @@ and ports the chart mounts and exposes injected over it.
 {{- if or $ca.existingSecret $ca.existingConfigMap }}
 {{- $_ = set $clickhouse "ca_file" "/etc/auspex/clickhouse-ca/ca.crt" }}
 {{- end }}
+{{- $als := dict "listen_address" (printf ":%d" (int .Values.service.grpcPort)) }}
+{{- if include "auspex.alsTLSSecretName" . }}
+{{- $_ = set $als "tls" (dict "cert_file" "/etc/auspex/als-tls/tls.crt" "key_file" "/etc/auspex/als-tls/tls.key") }}
+{{- end }}
 {{- $injected := dict
   "clickhouse" $clickhouse
-  "als" (dict "listen_address" (printf ":%d" (int .Values.service.grpcPort)))
+  "als" $als
   "admin" (dict "listen_address" (printf ":%d" (int .Values.service.adminPort))) }}
 {{- toYaml (mergeOverwrite (deepCopy .Values.config) $injected) }}
+{{- end }}
+
+{{/*
+auspex.alsTLSSecretName is the Secret holding the ALS server cert, empty when
+ALS TLS is off.
+*/}}
+{{- define "auspex.alsTLSSecretName" -}}
+{{- $tls := .Values.als.tls }}
+{{- if eq $tls.mode "existingSecret" }}
+{{- required "als.tls.secretName is required for als.tls.mode existingSecret" $tls.secretName }}
+{{- else if eq $tls.mode "certManager" }}
+{{- $_ := required "als.tls.certManager.issuerRef.name is required for als.tls.mode certManager" ($tls.certManager.issuerRef | default dict).name }}
+{{- $tls.secretName | default (printf "%s-als-tls" (include "auspex.fullname" .)) }}
+{{- else if ne $tls.mode "none" }}
+{{- fail (printf "als.tls.mode must be none, existingSecret or certManager, not %q" $tls.mode) }}
+{{- end }}
 {{- end }}
 
 {{/*

@@ -23,6 +23,28 @@ clickhouse:
     existingConfigMap: ""
     key: ca.crt
 
+als:
+  tls:
+    # TLS on the ALS port: none (plaintext), existingSecret or certManager.
+    # The operator wires the Envoy side (TLS to the ALS backend) in their
+    # EnvoyProxy.
+    mode: none
+    # Secret with tls.crt and tls.key. Required for existingSecret; for
+    # certManager it names the Secret the Certificate writes (defaults to
+    # <fullname>-als-tls).
+    secretName: ""
+    certManager:
+      # Issuer of the Certificate. Required for certManager; the chart never
+      # creates a CA or an issuer.
+      issuerRef: {}
+      #   name: my-issuer
+      #   kind: ClusterIssuer
+      #   group: cert-manager.io
+      # Defaults to the Service DNS names.
+      dnsNames: []
+      duration: ""
+      renewBefore: ""
+
 image:
   # Placeholder until the image registry is decided; override per install.
   repository: registry.example.com/auspex
