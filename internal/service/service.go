@@ -21,6 +21,7 @@ import (
 	"github.com/deepworx/auspex/internal/admin"
 	"github.com/deepworx/auspex/internal/config"
 	"github.com/deepworx/auspex/internal/enrich"
+	"github.com/deepworx/auspex/internal/geoip"
 	"github.com/deepworx/auspex/internal/ingest"
 	"github.com/deepworx/auspex/internal/metrics"
 	"github.com/deepworx/auspex/internal/pipeline"
@@ -55,6 +56,7 @@ type Service struct {
 
 	sink     *sink.ClickHouse
 	pipeline *pipeline.Pipeline
+	geoip    *geoip.Enricher
 
 	alsListener net.Listener
 	alsServer   *grpc.Server
@@ -80,7 +82,8 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	}
 	s.pipeline = pipeline.New(pipeline.DefaultSettings, opts.Clock, s.sink, opts.Logger)
 
-	var enrichers []enrich.Enricher
+	s.geoip = geoip.New(cfg.GeoIP, opts.Clock, registry, opts.Logger)
+	enrichers := []enrich.Enricher{s.geoip}
 	s.alsServer = grpc.NewServer()
 	alsv3.RegisterAccessLogServiceServer(s.alsServer, ingest.New(cfg.Cluster, s.pipeline, enrichers, opts.Logger))
 
@@ -127,6 +130,10 @@ func (s *Service) Run(ctx context.Context) error {
 		if err := s.adminServer.Serve(s.adminListener); !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("admin server: %w", err)
 		}
+		return nil
+	})
+	g.Go(func() error {
+		s.geoip.Run(ctx)
 		return nil
 	})
 	g.Go(func() error {
