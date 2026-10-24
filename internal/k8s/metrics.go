@@ -57,4 +57,11 @@ func (e *Enricher) register(reg prometheus.Registerer) {
 			}, func() float64 { return float64(len(informer.GetStore().ListKeys())) }),
 		)
 	}
+	reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace:   metrics.Namespace,
+		Subsystem:   subsystem,
+		Name:        "cache_objects",
+		Help:        "Objects held in the informer cache.",
+		ConstLabels: prometheus.Labels{"resource": "pod_tombstones"},
+	}, func() float64 { return float64(e.history.tombstones()) }))
 }

@@ -1,11 +1,13 @@
 // Package k8s implements Kubernetes Enrichment: it resolves the Downstream,
 // Upstream and Gateway Workload of every row from informer caches of Pods,
-// Nodes and Namespaces. Lookups are in-memory and never block.
+// Nodes, Namespaces, ReplicaSets and Jobs, plus a per-IP history of pod
+// tenures. Lookups are in-memory and never block.
 package k8s
 
 import (
 	"context"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -16,6 +18,7 @@ import (
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/utils/clock"
 
 	"github.com/deepworx/auspex/internal/config"
 	"github.com/deepworx/auspex/internal/enrich"
@@ -47,12 +50,18 @@ type Enricher struct {
 	replicaSets cache.SharedIndexInformer
 	jobs        cache.SharedIndexInformer
 	resolutions *prometheus.CounterVec
+
+	clock         clock.WithTicker
+	trimPod       cache.TransformFunc
+	history       *history
+	historySynced cache.InformerSynced
+	pruner        sync.WaitGroup
 }
 
 // New prepares the informers and registers the metrics. The informers start
 // with Start. An address inside one of the pod CIDRs that matches no pod or
-// node resolves to `unresolved`.
-func New(client kubernetes.Interface, cfg config.Kubernetes, reg prometheus.Registerer) *Enricher {
+// node resolves to `unresolved`. clk ages tombstones.
+func New(client kubernetes.Interface, cfg config.Kubernetes, clk clock.WithTicker, reg prometheus.Registerer) *Enricher {
 	factory := informers.NewSharedInformerFactory(client, 0)
 	e := &Enricher{
 		podCIDRs:    cfg.PodPrefixes(),
@@ -63,8 +72,12 @@ func New(client kubernetes.Interface, cfg config.Kubernetes, reg prometheus.Regi
 		replicaSets: factory.Apps().V1().ReplicaSets().Informer(),
 		jobs:        factory.Batch().V1().Jobs().Informer(),
 		resolutions: newResolutions(),
+		clock:       clk,
+		trimPod:     trimPod(cfg.PodLabels),
 	}
-	mustSetup(e.pods, trimPod(cfg.PodLabels), podIPs)
+	e.history = newHistory(clk, cfg.TombstoneRetention, e.podWorkload)
+	mustSetup(e.pods, e.trimPod, nil)
+	e.historySynced = e.trackHistory()
 	mustSetup(e.nodes, trimNode, nodeAddresses)
 	mustSetup(e.namespaces, trimNamespace(cfg.NamespaceLabels), nil)
 	mustSetup(e.replicaSets, trimController, nil)
@@ -87,22 +100,63 @@ func mustSetup(informer cache.SharedIndexInformer, transform cache.TransformFunc
 	}
 }
 
-// Start runs the informers until ctx is done.
+// trackHistory feeds pod events into the IP history. It reports synced once
+// the initial list has been recorded.
+func (e *Enricher) trackHistory() cache.InformerSynced {
+	registration, err := e.pods.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) { e.history.observe(nil, obj.(*corev1.Pod)) },
+		UpdateFunc: func(old, obj any) {
+			e.history.observe(old.(*corev1.Pod), obj.(*corev1.Pod))
+		},
+		DeleteFunc: func(obj any) {
+			if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj, _ = e.trimPod(tombstone.Obj)
+			}
+			if p, ok := obj.(*corev1.Pod); ok {
+				e.history.forget(p)
+			}
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return registration.HasSynced
+}
+
+// Start runs the informers and the tombstone pruner until ctx is done.
 func (e *Enricher) Start(ctx context.Context) {
 	e.factory.Start(ctx.Done())
+	e.pruner.Go(func() {
+		ticker := e.clock.NewTicker(pruneInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C():
+				e.history.prune()
+			}
+		}
+	})
 }
 
-// Shutdown waits for the informers to stop after Start's ctx is done.
-func (e *Enricher) Shutdown() { e.factory.Shutdown() }
+// Shutdown waits for the informers and the pruner to stop after Start's ctx
+// is done.
+func (e *Enricher) Shutdown() {
+	e.factory.Shutdown()
+	e.pruner.Wait()
+}
 
-// Synced reports whether every informer has completed its initial list.
+// Synced reports whether every informer has completed its initial list and
+// the pod list is recorded in the IP history.
 func (e *Enricher) Synced() bool {
 	return e.pods.HasSynced() && e.nodes.HasSynced() && e.namespaces.HasSynced() &&
-		e.replicaSets.HasSynced() && e.jobs.HasSynced()
+		e.replicaSets.HasSynced() && e.jobs.HasSynced() && e.historySynced()
 }
 
-// Resolve looks up the workload at addr. start is the entry's start time.
-func (e *Enricher) Resolve(addr netip.Addr, _ time.Time) Workload {
+// Resolve looks up the workload at addr. start is the entry's start time; a
+// pod resolves only if it held addr then. An unknown start means now.
+func (e *Enricher) Resolve(addr netip.Addr, start time.Time) Workload {
 	addr = addr.Unmap()
 	if !addr.IsValid() || addr.IsUnspecified() {
 		return Workload{Kind: row.KindNone}
@@ -110,8 +164,11 @@ func (e *Enricher) Resolve(addr netip.Addr, _ time.Time) Workload {
 	if n, ok := e.nodeAt(addr); ok {
 		return Workload{Kind: row.KindNode, Node: n.Name}
 	}
-	if p, ok := e.podAt(addr); ok {
-		return e.podWorkload(p)
+	if !start.After(time.Unix(0, 0)) {
+		start = e.clock.Now()
+	}
+	if w, ok := e.history.lookup(addr.String(), start); ok {
+		return w
 	}
 	for _, prefix := range e.podCIDRs {
 		if prefix.Contains(addr) {
@@ -129,18 +186,6 @@ func (e *Enricher) nodeAt(addr netip.Addr) (*corev1.Node, bool) {
 		return nil, false
 	}
 	return objs[0].(*corev1.Node), true
-}
-
-func (e *Enricher) podAt(addr netip.Addr) (*corev1.Pod, bool) {
-	objs, _ := e.pods.GetIndexer().ByIndex(ipIndex, addr.String())
-	var found *corev1.Pod
-	for _, obj := range objs {
-		p := obj.(*corev1.Pod)
-		if found == nil || (found.DeletionTimestamp != nil && p.DeletionTimestamp == nil) {
-			found = p
-		}
-	}
-	return found, found != nil
 }
 
 func podIPs(obj any) ([]string, error) {
@@ -218,7 +263,7 @@ func trimPod(allowedLabels []string) cache.TransformFunc {
 		return &corev1.Pod{
 			ObjectMeta: meta,
 			Spec:       corev1.PodSpec{NodeName: p.Spec.NodeName},
-			Status:     corev1.PodStatus{PodIPs: p.Status.PodIPs},
+			Status:     corev1.PodStatus{Phase: p.Status.Phase, PodIPs: p.Status.PodIPs},
 		}, nil
 	}
 }
@@ -276,6 +321,7 @@ func trimMeta(m metav1.ObjectMeta) metav1.ObjectMeta {
 		Name:              m.Name,
 		Namespace:         m.Namespace,
 		UID:               m.UID,
+		CreationTimestamp: m.CreationTimestamp,
 		ResourceVersion:   m.ResourceVersion,
 		OwnerReferences:   m.OwnerReferences,
 		DeletionTimestamp: m.DeletionTimestamp,
