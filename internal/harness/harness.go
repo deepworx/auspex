@@ -40,7 +40,8 @@ type Harness struct {
 	// certificates). Tests may replace files in it to exercise hot reloads.
 	Dir string
 
-	service *service.Service
+	service     *service.Service
+	kubeWatches *kubeWatches
 }
 
 // Option customises the harness before the service is built.
@@ -78,6 +79,7 @@ func New(t testing.TB, opts ...Option) *Harness {
 		ClickHouse: ch,
 		Dir:        t.TempDir(),
 	}
+	h.kubeWatches = trackKubeWatches(h.Kubernetes)
 	if s.kubeGate != nil {
 		gateKubeLists(h.Kubernetes, s.kubeGate)
 	}
@@ -127,13 +129,15 @@ func New(t testing.TB, opts ...Option) *Harness {
 	return h
 }
 
-// AwaitReady waits until /readyz reports ready.
+// AwaitReady waits until /readyz reports ready and every informer watches
+// the fake clientset, so the test may mutate it.
 func (h *Harness) AwaitReady(t testing.TB) {
 	t.Helper()
 	h.Await(t, func() (bool, string) {
 		code, body := h.AdminGet(t, "/readyz")
 		return code == http.StatusOK, fmt.Sprintf("/readyz = %d %s", code, body)
 	})
+	h.awaitKubeWatches(t)
 }
 
 // AdminGet performs a GET against the admin port and returns status and body.
