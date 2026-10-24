@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,6 +42,7 @@ type Harness struct {
 	Dir string
 
 	service *service.Service
+	proxy   *pausableProxy
 }
 
 // Option customises the harness before the service is built.
@@ -78,9 +80,16 @@ func New(t testing.TB, opts ...Option) *Harness {
 		Dir:        t.TempDir(),
 	}
 
+	proxy, err := startProxy(strings.TrimPrefix(ch.URL, "https://"))
+	if err != nil {
+		t.Fatalf("start ClickHouse proxy: %v", err)
+	}
+	t.Cleanup(proxy.close)
+	h.proxy = proxy
+
 	cfg := config.Default()
 	cfg.Cluster = h.Cluster
-	cfg.ClickHouse.URL = ch.URL
+	cfg.ClickHouse.URL = fmt.Sprintf("https://localhost:%d", proxy.port())
 	cfg.ClickHouse.CAFile = ch.CAFile
 	cfg.ClickHouse.Username = Username
 	cfg.ClickHouse.PasswordFile = ch.PasswordFile
@@ -107,6 +116,7 @@ func New(t testing.TB, opts ...Option) *Harness {
 	done := make(chan error, 1)
 	go func() { done <- svc.Run(ctx) }()
 	t.Cleanup(func() {
+		proxy.setPaused(false)
 		cancel()
 		select {
 		case err := <-done:

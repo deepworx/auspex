@@ -78,7 +78,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.pipeline = pipeline.New(pipeline.DefaultSettings, opts.Clock, s.sink, opts.Logger)
+	s.pipeline = pipeline.New(cfg.Pipeline, opts.Clock, s.sink, opts.Logger, registry)
 
 	var enrichers []enrich.Enricher
 	s.alsServer = grpc.NewServer()
