@@ -13,8 +13,10 @@ import (
 	"time"
 
 	alsv3 "github.com/envoyproxy/go-control-plane/envoy/service/accesslog/v3"
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/clock"
@@ -30,6 +32,10 @@ import (
 	"github.com/deepworx/auspex/internal/pipeline"
 	"github.com/deepworx/auspex/internal/sink"
 )
+
+// maxConnectionAge backstops the max stream age for connections. Its grace
+// lets the streams on a connection reach their own max age.
+const maxConnectionAge = 30 * time.Minute
 
 // Options carries the dependencies that tests replace. Zero values select
 // the production implementation.
@@ -54,8 +60,9 @@ func (o Options) withDefaults() Options {
 
 // Service is an assembled Auspex instance with its listeners bound.
 type Service struct {
-	cfg  config.Config
-	opts Options
+	cfg      config.Config
+	opts     Options
+	registry *prometheus.Registry
 
 	sink       *sink.ClickHouse
 	pipeline   *pipeline.Pipeline
@@ -64,6 +71,7 @@ type Service struct {
 
 	alsListener net.Listener
 	alsServer   *grpc.Server
+	ingest      *ingest.Server
 	alsTLS      *ingest.TLS
 
 	adminListener net.Listener
@@ -79,6 +87,8 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	s := &Service{cfg: cfg, opts: opts}
 
 	registry := metrics.NewRegistry()
+	s.registry = registry
+	received := metrics.NewReceived(registry)
 	dropped := metrics.NewDropped(registry)
 
 	client, err := kubernetesClient(opts.Kubernetes)
@@ -91,11 +101,14 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.pipeline = pipeline.New(pipeline.DefaultSettings, opts.Clock, s.sink, opts.Logger)
+	s.pipeline = pipeline.New(cfg.Pipeline, opts.Clock, s.sink, dropped, opts.Logger, registry)
 
 	s.geoip = geoip.New(cfg.GeoIP, opts.Clock, registry, opts.Logger)
 	enrichers := []enrich.Enricher{s.geoip, s.kubernetes}
-	var alsOpts []grpc.ServerOption
+	alsOpts := []grpc.ServerOption{grpc.KeepaliveParams(keepalive.ServerParameters{
+		MaxConnectionAge:      maxConnectionAge,
+		MaxConnectionAgeGrace: ingest.MaxJitteredAge(cfg.ALS.MaxStreamAge),
+	})}
 	if cfg.ALS.TLS.Enabled() {
 		s.alsTLS, err = ingest.NewTLS(cfg.ALS.TLS, registry, opts.Logger)
 		if err != nil {
@@ -104,7 +117,8 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 		alsOpts = append(alsOpts, grpc.Creds(s.alsTLS.Credentials()))
 	}
 	s.alsServer = grpc.NewServer(alsOpts...)
-	alsv3.RegisterAccessLogServiceServer(s.alsServer, ingest.New(cfg.Cluster, mapper.New(cfg.DynamicMetadata.FilterNamespaces), s.pipeline, enrichers, dropped, opts.Logger))
+	s.ingest = ingest.New(cfg.Cluster, mapper.New(cfg.DynamicMetadata.FilterNamespaces), s.pipeline, enrichers, received, dropped, opts.Clock, cfg.ALS.MaxStreamAge, opts.Logger, registry)
+	alsv3.RegisterAccessLogServiceServer(s.alsServer, s.ingest)
 
 	s.alsListener, err = net.Listen("tcp", cfg.ALS.ListenAddress)
 	if err != nil {
@@ -143,6 +157,9 @@ func (s *Service) ALSAddr() net.Addr { return s.alsListener.Addr() }
 // AdminAddr is the bound address of the admin listener.
 func (s *Service) AdminAddr() net.Addr { return s.adminListener.Addr() }
 
+// Gatherer serves the metrics also exposed on /metrics.
+func (s *Service) Gatherer() prometheus.Gatherer { return s.registry }
+
 func (s *Service) closeTLS() error {
 	if s.alsTLS == nil {
 		return nil
@@ -153,7 +170,8 @@ func (s *Service) closeTLS() error {
 func (s *Service) notShuttingDown() bool { return !s.shuttingDown.Load() }
 
 // Run serves until ctx is cancelled, then shuts down: readiness turns
-// false, streams and listeners close, and the pipeline flushes what it holds.
+// false, streams close with OK, the ALS listener stops, the pipeline drains
+// within its budget and finally the admin port closes.
 func (s *Service) Run(ctx context.Context) error {
 	defer s.sink.Close()
 	g, ctx := errgroup.WithContext(ctx)
@@ -185,18 +203,19 @@ func (s *Service) Run(ctx context.Context) error {
 	g.Go(func() error {
 		<-ctx.Done()
 		s.shuttingDown.Store(true)
+		s.ingest.CloseStreams()
 		stopGRPC(s.alsServer, 5*time.Second)
+		stopPipeline()
+		pipelineErr := <-pipelineDone
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		return s.adminServer.Shutdown(shutdownCtx)
+		return errors.Join(pipelineErr, s.adminServer.Shutdown(shutdownCtx))
 	})
-	err := g.Wait()
-	stopPipeline()
-	return errors.Join(err, <-pipelineDone)
+	return g.Wait()
 }
 
-// stopGRPC stops gracefully, then forcibly once timeout elapses, since ALS
-// streams never end on their own.
+// stopGRPC stops gracefully, then forcibly once timeout elapses, in case a
+// handler does not return.
 func stopGRPC(server *grpc.Server, timeout time.Duration) {
 	stopped := make(chan struct{})
 	go func() {

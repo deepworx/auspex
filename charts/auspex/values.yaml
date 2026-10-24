@@ -23,6 +23,69 @@ clickhouse:
     existingConfigMap: ""
     key: ca.crt
 
+als:
+  tls:
+    # TLS on the ALS port: none (plaintext), existingSecret or certManager.
+    # The operator wires the Envoy side (TLS to the ALS backend) in their
+    # EnvoyProxy.
+    mode: none
+    # Secret with tls.crt and tls.key. Required for existingSecret; for
+    # certManager it names the Secret the Certificate writes (defaults to
+    # <fullname>-als-tls).
+    secretName: ""
+    certManager:
+      # Issuer of the Certificate. Required for certManager; the chart never
+      # creates a CA or an issuer.
+      issuerRef: {}
+      #   name: my-issuer
+      #   kind: ClusterIssuer
+      #   group: cert-manager.io
+      # Defaults to the Service DNS names.
+      dnsNames: []
+      duration: ""
+      renewBefore: ""
+
+# Geo/ASN data (MaxMind MMDB files) for client address enrichment. Set at most
+# one of updater.enabled and volume; with neither, Auspex runs without
+# Geo/ASN. The chart injects the database paths into the config.
+geoip:
+  updater:
+    # geoipupdate sidecar that downloads the databases into a shared emptyDir.
+    enabled: false
+    # Secret with the MaxMind account in the keys accountID and licenseKey.
+    # Required when enabled.
+    existingSecret: ""
+    editions: [GeoLite2-City, GeoLite2-ASN]
+    frequencyHours: 6
+    image:
+      repository: ghcr.io/maxmind/geoipupdate
+      tag: v8.0.0
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 32Mi
+  # Bring-your-own volume holding the databases, as a pod volume source
+  # (e.g. persistentVolumeClaim: {claimName: geoip}).
+  volume: {}
+  # Database files, relative to the volume (the updater writes
+  # <edition>.mmdb). Leave one empty to skip that database.
+  cityFile: GeoLite2-City.mmdb
+  asnFile: GeoLite2-ASN.mmdb
+
+# Ingress-only NetworkPolicy for the Auspex pods.
+networkPolicy:
+  enabled: false
+  als:
+    # NetworkPolicyPeers allowed to reach the ALS port, typically the Envoy
+    # proxy pods. Required when enabled.
+    from: []
+  admin:
+    # NetworkPolicyPeers allowed to reach the admin port; empty allows all.
+    from: []
+
 image:
   # Placeholder until the image registry is decided; override per install.
   repository: registry.example.com/auspex

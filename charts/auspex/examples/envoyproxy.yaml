@@ -1,0 +1,39 @@
+# Sends Envoy access logs to Auspex over ALS. Merge spec.telemetry.accessLog
+# into the EnvoyProxy your Gateway already uses (see README.md).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: proxy-config
+  namespace: envoy-gateway-system
+spec:
+  telemetry:
+    accessLog:
+      settings:
+        - matches:
+            - "xds.route_name.startsWith('httproute/') || xds.route_name.startsWith('grpcroute/')"
+          sinks:
+            - type: ALS
+              als:
+                type: HTTP
+                backendRefs:
+                  - name: auspex
+                    namespace: observability # the namespace Auspex runs in
+                    port: 8080
+                http:
+                  requestHeaders:
+                    - traceparent
+                    - origin
+                    - content-type
+                  responseHeaders:
+                    - content-type
+                    - location
+        - matches:
+            - "xds.route_name.startsWith('tcproute/') || xds.route_name.startsWith('tlsroute/')"
+          sinks:
+            - type: ALS
+              als:
+                type: TCP
+                backendRefs:
+                  - name: auspex
+                    namespace: observability # the namespace Auspex runs in
+                    port: 8080
