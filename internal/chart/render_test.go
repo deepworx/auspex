@@ -31,7 +31,12 @@ type manifests map[string][]byte
 
 func render(t *testing.T, values ...string) manifests {
 	t.Helper()
-	out, err := helmTemplate(t, values...)
+	return renderRelease(t, "auspex", values...)
+}
+
+func renderRelease(t *testing.T, release string, values ...string) manifests {
+	t.Helper()
+	out, err := helmTemplate(t, release, values...)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
@@ -56,20 +61,20 @@ func render(t *testing.T, values ...string) manifests {
 
 func renderError(t *testing.T, values ...string) string {
 	t.Helper()
-	out, err := helmTemplate(t, values...)
+	out, err := helmTemplate(t, "auspex", values...)
 	if err == nil {
 		t.Fatalf("helm template succeeded, want an error\n%s", out)
 	}
 	return out
 }
 
-func helmTemplate(t *testing.T, values ...string) (string, error) {
+func helmTemplate(t *testing.T, release string, values ...string) (string, error) {
 	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("helm not installed")
 	}
-	args := []string{"template", "auspex", chartDir, "--namespace", "observability"}
+	args := []string{"template", release, chartDir, "--namespace", "observability"}
 	for i, v := range values {
 		path := filepath.Join(t.TempDir(), "values-"+string(rune('a'+i))+".yaml")
 		if err := os.WriteFile(path, []byte(v), 0o600); err != nil {

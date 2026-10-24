@@ -168,6 +168,9 @@ podDisruptionBudget:
   maxUnavailable: 1
 
 service:
+  # Fixed name, independent of the release name, so Envoy's backendRef
+  # stays the same.
+  name: auspex
   type: ClusterIP
   # ALS (Envoy access log service) gRPC port.
   grpcPort: 8080
@@ -175,7 +178,8 @@ service:
   adminPort: 8081
 
 # Size the memory limit at about 2 KiB x queue size + 256 MiB.
-# GOMEMLIMIT is set to 90% of the memory limit.
+# GOMEMLIMIT is set to 90% of the memory limit, computed at render time; it
+# stays unset without resources.limits.memory.
 resources:
   requests:
     cpu: 500m

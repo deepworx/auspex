@@ -1,6 +1,7 @@
 {{- if eq .Values.als.tls.mode "certManager" }}
 {{- $cm := .Values.als.tls.certManager }}
 {{- $fullname := include "auspex.fullname" . }}
+{{- $service := .Values.service.name }}
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -16,10 +17,10 @@ spec:
     {{- if $cm.dnsNames }}
     {{- toYaml $cm.dnsNames | nindent 4 }}
     {{- else }}
-    - {{ $fullname }}
-    - {{ $fullname }}.{{ .Release.Namespace }}
-    - {{ $fullname }}.{{ .Release.Namespace }}.svc
-    - {{ $fullname }}.{{ .Release.Namespace }}.svc.cluster.local
+    - {{ $service }}
+    - {{ $service }}.{{ .Release.Namespace }}
+    - {{ $service }}.{{ .Release.Namespace }}.svc
+    - {{ $service }}.{{ .Release.Namespace }}.svc.cluster.local
     {{- end }}
   {{- with $cm.duration }}
   duration: {{ . }}

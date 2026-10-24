@@ -62,6 +62,7 @@ annotation. Rendering fails without `config.cluster` or
 | `replicaCount` | `2` | Fixed replicas without autoscaling |
 | `podDisruptionBudget.maxUnavailable` | `1` | |
 | `resources` | requests `500m`/`512Mi`, limit `1Gi` memory | No CPU limit |
+| `service.name` | `auspex` | Service name, independent of the release name |
 | `preStopSleepSeconds` | `5` | Delay before SIGTERM so Envoy stops sending |
 | `terminationGracePeriodSeconds` | `30` | Must exceed `preStopSleepSeconds` + `config.pipeline.drain_budget` (`20s`) |
 | `serviceAccount.create` / `rbac.create` | `true` | |
@@ -85,8 +86,8 @@ server-only TLS:
 | `certManager` | A cert-manager `Certificate` from `als.tls.certManager.issuerRef` (required), written to `als.tls.secretName` or `<fullname>-als-tls` |
 
 With `certManager`, `dnsNames` default to the Service DNS names
-(`<fullname>`, `<fullname>.<namespace>`, `<fullname>.<namespace>.svc` and
-`<fullname>.<namespace>.svc.cluster.local`), and `duration` and `renewBefore`
+(`<service.name>`, `<service.name>.<namespace>`, `<service.name>.<namespace>.svc`
+and `<service.name>.<namespace>.svc.cluster.local`), and `duration` and `renewBefore`
 are passed through. The chart never creates a CA or an issuer.
 
 The Secret is mounted as a whole volume, so Auspex hot-reloads the renewed
@@ -180,7 +181,9 @@ As a rule of thumb, set the memory limit to about
     2 KiB × queue size + 256 MiB
 
 The chart sets `GOMEMLIMIT` to 90% of the memory limit, so the Go runtime
-collects garbage harder before the container reaches the limit.
+collects garbage harder before the container reaches the limit. It computes
+the value when rendering, from `resources.limits.memory`; without a memory
+limit `GOMEMLIMIT` stays unset.
 
 ## Permissions
 

@@ -51,8 +51,15 @@ func TestServiceSelectsThePods(t *testing.T) {
 	}
 }
 
-func TestFullnameOverrideNamesTheService(t *testing.T) {
-	m := render(t, requiredValues, "fullnameOverride: access-logs\n")
+func TestServiceIsNamedAuspexRegardlessOfReleaseName(t *testing.T) {
+	m := renderRelease(t, "edge", requiredValues, "fullnameOverride: access-logs\n")
+	if !m.has("Service/auspex") {
+		t.Errorf("no Service/auspex; have %v", m.keys())
+	}
+}
+
+func TestServiceNameIsConfigurable(t *testing.T) {
+	m := render(t, requiredValues, "service:\n  name: access-logs\n")
 	if !m.has("Service/access-logs") {
 		t.Errorf("no Service/access-logs; have %v", m.keys())
 	}

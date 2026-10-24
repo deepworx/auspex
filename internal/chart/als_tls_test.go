@@ -86,6 +86,23 @@ als:
 	assertALSCertMounted(t, m, "auspex-als-tls")
 }
 
+func TestALSTLSCertManagerDNSNamesFollowTheServiceName(t *testing.T) {
+	m := renderRelease(t, "edge", requiredValues, `
+als:
+  tls:
+    mode: certManager
+    certManager:
+      issuerRef:
+        name: internal-ca
+`)
+	var cert certificate
+	m.get(t, "Certificate/edge-auspex-als-tls", &cert)
+
+	if !slices.Contains(cert.Spec.DNSNames, "auspex.observability.svc") {
+		t.Errorf("dnsNames = %v, want the Service name auspex", cert.Spec.DNSNames)
+	}
+}
+
 func TestALSTLSCertManagerDNSNamesAreConfigurable(t *testing.T) {
 	m := render(t, requiredValues, `
 als:
