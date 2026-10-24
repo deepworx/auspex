@@ -28,9 +28,11 @@ func newResolutions() *prometheus.CounterVec {
 func (e *Enricher) register(reg prometheus.Registerer) {
 	reg.MustRegister(e.resolutions)
 	for resource, informer := range map[string]cache.SharedIndexInformer{
-		"pods":       e.pods,
-		"nodes":      e.nodes,
-		"namespaces": e.namespaces,
+		"pods":        e.pods,
+		"nodes":       e.nodes,
+		"namespaces":  e.namespaces,
+		"replicasets": e.replicaSets,
+		"jobs":        e.jobs,
 	} {
 		labels := prometheus.Labels{"resource": resource}
 		reg.MustRegister(

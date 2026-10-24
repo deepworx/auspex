@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
@@ -28,6 +30,8 @@ type Workload struct {
 	Namespace string
 	Pod       string
 	Node      string
+	OwnerKind string
+	OwnerName string
 
 	PodLabels       map[string]string
 	NamespaceLabels map[string]string
@@ -40,6 +44,8 @@ type Enricher struct {
 	pods        cache.SharedIndexInformer
 	nodes       cache.SharedIndexInformer
 	namespaces  cache.SharedIndexInformer
+	replicaSets cache.SharedIndexInformer
+	jobs        cache.SharedIndexInformer
 	resolutions *prometheus.CounterVec
 }
 
@@ -54,11 +60,15 @@ func New(client kubernetes.Interface, cfg config.Kubernetes, reg prometheus.Regi
 		pods:        factory.Core().V1().Pods().Informer(),
 		nodes:       factory.Core().V1().Nodes().Informer(),
 		namespaces:  factory.Core().V1().Namespaces().Informer(),
+		replicaSets: factory.Apps().V1().ReplicaSets().Informer(),
+		jobs:        factory.Batch().V1().Jobs().Informer(),
 		resolutions: newResolutions(),
 	}
 	mustSetup(e.pods, trimPod(cfg.PodLabels), podIPs)
 	mustSetup(e.nodes, trimNode, nodeAddresses)
 	mustSetup(e.namespaces, trimNamespace(cfg.NamespaceLabels), nil)
+	mustSetup(e.replicaSets, trimController, nil)
+	mustSetup(e.jobs, trimController, nil)
 	e.register(reg)
 	return e
 }
@@ -87,7 +97,8 @@ func (e *Enricher) Shutdown() { e.factory.Shutdown() }
 
 // Synced reports whether every informer has completed its initial list.
 func (e *Enricher) Synced() bool {
-	return e.pods.HasSynced() && e.nodes.HasSynced() && e.namespaces.HasSynced()
+	return e.pods.HasSynced() && e.nodes.HasSynced() && e.namespaces.HasSynced() &&
+		e.replicaSets.HasSynced() && e.jobs.HasSynced()
 }
 
 // Resolve looks up the workload at addr. start is the entry's start time.
@@ -182,10 +193,13 @@ func (s streamEnricher) Enrich(r *row.Row) {
 	u := s.e.Resolve(r.UpstreamAddress, r.Timestamp)
 	g := s.gateway
 	r.DownstreamKind, r.DownstreamNamespace, r.DownstreamPod, r.DownstreamNode = d.Kind, d.Namespace, d.Pod, d.Node
+	r.DownstreamOwnerKind, r.DownstreamOwnerName = d.OwnerKind, d.OwnerName
 	r.DownstreamPodLabels, r.DownstreamNamespaceLabels = d.PodLabels, d.NamespaceLabels
 	r.UpstreamKind, r.UpstreamNamespace, r.UpstreamPod, r.UpstreamNode = u.Kind, u.Namespace, u.Pod, u.Node
+	r.UpstreamOwnerKind, r.UpstreamOwnerName = u.OwnerKind, u.OwnerName
 	r.UpstreamPodLabels, r.UpstreamNamespaceLabels = u.PodLabels, u.NamespaceLabels
 	r.GatewayKind, r.GatewayNamespace, r.GatewayPod, r.GatewayNode = g.Kind, g.Namespace, g.Pod, g.Node
+	r.GatewayOwnerKind, r.GatewayOwnerName = g.OwnerKind, g.OwnerName
 	r.GatewayPodLabels, r.GatewayNamespaceLabels = g.PodLabels, g.NamespaceLabels
 	s.e.resolutions.WithLabelValues(RoleDownstream, d.Kind).Inc()
 	s.e.resolutions.WithLabelValues(RoleUpstream, u.Kind).Inc()
@@ -245,6 +259,18 @@ func allowlisted(labels map[string]string, allowed []string) map[string]string {
 	return kept
 }
 
+// trimController keeps ReplicaSets and Jobs as bare metadata: only their
+// owner references matter.
+func trimController(obj any) (any, error) {
+	switch o := obj.(type) {
+	case *appsv1.ReplicaSet:
+		return &appsv1.ReplicaSet{ObjectMeta: trimMeta(o.ObjectMeta)}, nil
+	case *batchv1.Job:
+		return &batchv1.Job{ObjectMeta: trimMeta(o.ObjectMeta)}, nil
+	}
+	return obj, nil
+}
+
 func trimMeta(m metav1.ObjectMeta) metav1.ObjectMeta {
 	return metav1.ObjectMeta{
 		Name:              m.Name,
@@ -258,6 +284,7 @@ func trimMeta(m metav1.ObjectMeta) metav1.ObjectMeta {
 
 func (e *Enricher) podWorkload(p *corev1.Pod) Workload {
 	w := Workload{Kind: row.KindPod, Namespace: p.Namespace, Pod: p.Name, Node: p.Spec.NodeName, PodLabels: p.Labels}
+	w.OwnerKind, w.OwnerName = e.owner(p)
 	if obj, ok, _ := e.namespaces.GetStore().GetByKey(p.Namespace); ok {
 		w.NamespaceLabels = obj.(*corev1.Namespace).Labels
 	}
