@@ -17,6 +17,9 @@ type Metrics map[string]*dto.MetricFamily
 // Scrape fetches and parses /metrics.
 func (h *Harness) Scrape(t testing.TB) Metrics {
 	t.Helper()
+	if h.stopped.Load() {
+		return h.gather(t)
+	}
 	code, body := h.AdminGet(t, "/metrics")
 	if code != 200 {
 		t.Fatalf("GET /metrics = %d", code)
@@ -27,6 +30,20 @@ func (h *Harness) Scrape(t testing.TB) Metrics {
 		t.Fatalf("parse /metrics: %v", err)
 	}
 	return families
+}
+
+// gather reads the registry directly, for after the admin port has closed.
+func (h *Harness) gather(t testing.TB) Metrics {
+	t.Helper()
+	families, err := h.service.Gatherer().Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	m := Metrics{}
+	for _, f := range families {
+		m[f.GetName()] = f
+	}
+	return m
 }
 
 // Metric scrapes once and returns Metrics.Value.

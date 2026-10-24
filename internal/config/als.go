@@ -1,6 +1,9 @@
 package config
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // ALS configures the Access Log Service gRPC listener.
 type ALS struct {
@@ -8,6 +11,9 @@ type ALS struct {
 	// TLS switches the listener to server-only TLS. Without it the listener
 	// is plaintext.
 	TLS ALSTLS `yaml:"tls"`
+	// MaxStreamAge ends each stream with OK after this age ±20% jitter, so
+	// Envoy reconnects and new replicas receive streams.
+	MaxStreamAge time.Duration `yaml:"max_stream_age"`
 }
 
 // ALSTLS points at the PEM certificate and key served on the ALS listener.
@@ -21,7 +27,7 @@ type ALSTLS struct {
 func (t ALSTLS) Enabled() bool { return t.CertFile != "" || t.KeyFile != "" }
 
 func defaultALS() ALS {
-	return ALS{ListenAddress: ":8080"}
+	return ALS{ListenAddress: ":8080", MaxStreamAge: 5 * time.Minute}
 }
 
 func (a ALS) validate() []error {
@@ -31,6 +37,9 @@ func (a ALS) validate() []error {
 	}
 	if a.TLS.Enabled() && (a.TLS.CertFile == "" || a.TLS.KeyFile == "") {
 		errs = append(errs, errors.New("als.tls.cert_file and als.tls.key_file must be set together"))
+	}
+	if a.MaxStreamAge <= 0 {
+		errs = append(errs, errors.New("als.max_stream_age must be positive"))
 	}
 	return errs
 }
