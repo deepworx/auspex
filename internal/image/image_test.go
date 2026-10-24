@@ -24,6 +24,26 @@ clickhouse:
   password_file: /etc/auspex/clickhouse/password
 `
 
+// kubeconfig points at an unreachable API server: the binary needs a
+// Kubernetes config to start, and liveness doesn't wait for informers.
+const kubeconfig = `
+apiVersion: v1
+kind: Config
+clusters:
+  - name: none
+    cluster:
+      server: https://127.0.0.1:1
+contexts:
+  - name: none
+    context:
+      cluster: none
+      user: none
+users:
+  - name: none
+    user: {}
+current-context: none
+`
+
 func TestImageServesAsNonRootOnReadOnlyRootFilesystem(t *testing.T) {
 	if os.Getenv("AUSPEX_IMAGE_TEST") != "1" {
 		t.Skip("set AUSPEX_IMAGE_TEST=1 to build and run the image")
@@ -42,9 +62,11 @@ func TestImageServesAsNonRootOnReadOnlyRootFilesystem(t *testing.T) {
 	write(t, filepath.Join(dir, "config.yaml"), config)
 	write(t, filepath.Join(dir, "clickhouse", "username"), "auspex")
 	write(t, filepath.Join(dir, "clickhouse", "password"), "secret")
+	write(t, filepath.Join(dir, "kubeconfig"), kubeconfig)
 	container := docker(t, "run", "--detach",
 		"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--volume", dir+":/etc/auspex:ro",
+		"--env", "KUBECONFIG=/etc/auspex/kubeconfig",
 		"--publish", "127.0.0.1::8081",
 		tag)
 	t.Cleanup(func() {
