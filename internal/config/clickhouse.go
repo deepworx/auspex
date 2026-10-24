@@ -12,12 +12,15 @@ type ClickHouse struct {
 	URL string `yaml:"url"`
 	// Database holds the access_logs table.
 	Database string `yaml:"database"`
+	Username string `yaml:"username"`
+	// PasswordFile holds the password; secrets are only ever passed as files.
+	PasswordFile string `yaml:"password_file"`
 	// CAFile optionally points to a PEM bundle used instead of the system roots.
 	CAFile string `yaml:"ca_file"`
 }
 
 func defaultClickHouse() ClickHouse {
-	return ClickHouse{Database: "auspex"}
+	return ClickHouse{Database: "auspex", Username: "default"}
 }
 
 func (c ClickHouse) validate() []error {
