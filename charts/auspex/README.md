@@ -25,6 +25,8 @@ helm install auspex ./charts/auspex \
 
 Envoy sends access logs to the Service `auspex.<namespace>:8080` (port name
 `grpc`). Metrics, liveness and readiness are served on port `8081` (`admin`).
+[`examples/`](examples/README.md) has the Envoy Gateway `EnvoyProxy` that
+points Envoy at that Service.
 
 ## Configuration
 
