@@ -92,7 +92,7 @@ The grant on `access_logs_local` is only needed when the cluster uses an inter-s
 
 Auspex looks up the table's columns (`DESCRIBE TABLE`) before its first batch and again after a rejected one. ClickHouse allows that implicitly to any user with a privilege on the table, so no `SELECT` or `SHOW COLUMNS` grant is needed.
 
-Auspex reads the password from the file at `clickhouse.password_file` and connects with `clickhouse.username`. It re-reads the file for every request, so a rotated password takes effect on the next insert without a restart. Rotate it in ClickHouse and in the file at about the same time: a batch sent with a stale password is rejected and dropped as `sink_rejected`.
+Auspex reads the password from the file at `clickhouse.password_file` and connects with `clickhouse.username`. It re-reads the file for every request, so a rotated password takes effect on the next insert without a restart. Rotate it in ClickHouse and in the file at about the same time: a batch sent with a stale password fails authentication and is retried like an unreachable warehouse, so a short gap costs only retries; a batch still failing after `clickhouse.retries` is dropped as `sink_unavailable`.
 
 ## Compatibility rules
 
