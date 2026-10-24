@@ -1,0 +1,71 @@
+{{- $ca := .Values.clickhouse.ca }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "auspex.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "auspex.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "auspex.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include "auspex.config" . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "auspex.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      containers:
+        - name: auspex
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --config=/etc/auspex/config.yaml
+          volumeMounts:
+            - name: config
+              mountPath: /etc/auspex/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: clickhouse-credentials
+              mountPath: /etc/auspex/clickhouse
+              readOnly: true
+            {{- if or $ca.existingSecret $ca.existingConfigMap }}
+            - name: clickhouse-ca
+              mountPath: /etc/auspex/clickhouse-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "auspex.fullname" . }}
+        - name: clickhouse-credentials
+          secret:
+            secretName: {{ .Values.clickhouse.existingSecret }}
+            items:
+              - key: {{ .Values.clickhouse.usernameKey }}
+                path: username
+              - key: {{ .Values.clickhouse.passwordKey }}
+                path: password
+        {{- if $ca.existingSecret }}
+        - name: clickhouse-ca
+          secret:
+            secretName: {{ $ca.existingSecret }}
+            items:
+              - key: {{ $ca.key }}
+                path: ca.crt
+        {{- else if $ca.existingConfigMap }}
+        - name: clickhouse-ca
+          configMap:
+            name: {{ $ca.existingConfigMap }}
+            items:
+              - key: {{ $ca.key }}
+                path: ca.crt
+        {{- end }}
