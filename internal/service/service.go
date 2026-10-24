@@ -60,6 +60,7 @@ type Service struct {
 
 	alsListener net.Listener
 	alsServer   *grpc.Server
+	alsTLS      *ingest.TLS
 
 	adminListener net.Listener
 	adminServer   *http.Server
@@ -84,16 +85,24 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 
 	s.geoip = geoip.New(cfg.GeoIP, opts.Clock, registry, opts.Logger)
 	enrichers := []enrich.Enricher{s.geoip}
-	s.alsServer = grpc.NewServer()
+	var alsOpts []grpc.ServerOption
+	if cfg.ALS.TLS.Enabled() {
+		s.alsTLS, err = ingest.NewTLS(cfg.ALS.TLS, registry, opts.Logger)
+		if err != nil {
+			return nil, errors.Join(err, s.sink.Close())
+		}
+		alsOpts = append(alsOpts, grpc.Creds(s.alsTLS.Credentials()))
+	}
+	s.alsServer = grpc.NewServer(alsOpts...)
 	alsv3.RegisterAccessLogServiceServer(s.alsServer, ingest.New(cfg.Cluster, s.pipeline, enrichers, opts.Logger))
 
 	s.alsListener, err = net.Listen("tcp", cfg.ALS.ListenAddress)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("listen ALS: %w", err), s.sink.Close())
+		return nil, errors.Join(fmt.Errorf("listen ALS: %w", err), s.closeTLS(), s.sink.Close())
 	}
 	adminListener, err := net.Listen("tcp", cfg.Admin.ListenAddress)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("listen admin: %w", err), s.alsListener.Close(), s.sink.Close())
+		return nil, errors.Join(fmt.Errorf("listen admin: %w", err), s.alsListener.Close(), s.closeTLS(), s.sink.Close())
 	}
 	s.adminListener = adminListener
 	s.adminServer = &http.Server{
@@ -108,6 +117,13 @@ func (s *Service) ALSAddr() net.Addr { return s.alsListener.Addr() }
 
 // AdminAddr is the bound address of the admin listener.
 func (s *Service) AdminAddr() net.Addr { return s.adminListener.Addr() }
+
+func (s *Service) closeTLS() error {
+	if s.alsTLS == nil {
+		return nil
+	}
+	return s.alsTLS.Close()
+}
 
 func (s *Service) notShuttingDown() bool { return !s.shuttingDown.Load() }
 
@@ -126,6 +142,9 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 		return nil
 	})
+	if s.alsTLS != nil {
+		g.Go(func() error { return s.alsTLS.Run(ctx) })
+	}
 	g.Go(func() error {
 		if err := s.adminServer.Serve(s.adminListener); !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("admin server: %w", err)
