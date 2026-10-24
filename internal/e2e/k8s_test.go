@@ -171,12 +171,12 @@ func TestGatewayResolvesFromStreamPeer(t *testing.T) {
 			name:   "unresolved peer falls back to node.id",
 			nodeID: "standalone-envoy-1",
 			opts:   []harness.Option{inPodCIDR},
-			want:   workload{kind: "pod", pod: "standalone-envoy-1"},
+			want:   workload{kind: "unresolved", pod: "standalone-envoy-1"},
 		},
 		{
 			name:   "external peer falls back to node.id",
 			nodeID: "standalone-envoy-1",
-			want:   workload{kind: "pod", pod: "standalone-envoy-1"},
+			want:   workload{kind: "external", pod: "standalone-envoy-1"},
 		},
 		{
 			name: "unresolved without node.id",
@@ -236,7 +236,7 @@ func TestKubernetesMetricsReflectCacheAndResolutions(t *testing.T) {
 		`auspex_kubernetes_resolutions_total{kind="external",role="downstream"} 1`,
 		`auspex_kubernetes_resolutions_total{kind="pod",role="upstream"} 2`,
 		`auspex_kubernetes_resolutions_total{kind="none",role="upstream"} 1`,
-		`auspex_kubernetes_resolutions_total{kind="pod",role="gateway"} 3`,
+		`auspex_kubernetes_resolutions_total{kind="external",role="gateway"} 3`,
 	} {
 		if !strings.Contains(body, line+"\n") {
 			t.Errorf("/metrics lacks %q", line)

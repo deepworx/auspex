@@ -53,11 +53,11 @@ func newHistory(clk clock.PassiveClock, retention time.Duration, workload func(*
 
 // observe records the current state of p, replacing old.
 func (h *history) observe(old, p *corev1.Pod) {
-	held := heldIPs(p)
+	held := podIPs(p)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if old != nil {
-		for _, ip := range heldIPs(old) {
+		for _, ip := range podIPs(old) {
 			if !slices.Contains(held, ip) {
 				h.end(ip, old)
 			}
@@ -84,7 +84,7 @@ func (h *history) forget(p *corev1.Pod) {
 }
 
 func (h *history) endAll(p *corev1.Pod) {
-	for _, ip := range heldIPs(p) {
+	for _, ip := range podIPs(p) {
 		h.end(ip, p)
 	}
 }
@@ -210,9 +210,4 @@ func capped(tenures []*tenure) []*tenure {
 // them.
 func terminated(p *corev1.Pod) bool {
 	return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
-}
-
-func heldIPs(p *corev1.Pod) []string {
-	keys, _ := podIPs(p)
-	return keys
 }

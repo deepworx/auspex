@@ -188,13 +188,12 @@ func (e *Enricher) nodeAt(addr netip.Addr) (*corev1.Node, bool) {
 	return objs[0].(*corev1.Node), true
 }
 
-func podIPs(obj any) ([]string, error) {
-	p := obj.(*corev1.Pod)
+func podIPs(p *corev1.Pod) []string {
 	keys := make([]string, 0, len(p.Status.PodIPs))
 	for _, ip := range p.Status.PodIPs {
 		keys = appendIPKey(keys, ip.IP)
 	}
-	return keys, nil
+	return keys
 }
 
 func nodeAddresses(obj any) ([]string, error) {
@@ -215,12 +214,12 @@ func appendIPKey(keys []string, ip string) []string {
 }
 
 // ForStream resolves the Gateway Workload once per stream from its peer IP.
-// A peer that is neither a pod nor a node (e.g. a standalone Envoy) falls
-// back to the identifier's node.id as the pod name.
+// A peer that is neither a pod nor a node (e.g. a standalone Envoy) keeps
+// its kind and takes the identifier's node.id as the pod name.
 func (e *Enricher) ForStream(st enrich.Stream) enrich.StreamEnricher {
 	gateway := e.Resolve(st.Peer, time.Time{})
 	if gateway.Kind != row.KindPod && gateway.Kind != row.KindNode && st.NodeID != "" {
-		gateway = Workload{Kind: row.KindPod, Pod: st.NodeID}
+		gateway.Pod = st.NodeID
 	}
 	return streamEnricher{e: e, gateway: gateway}
 }
@@ -237,18 +236,20 @@ func (s streamEnricher) Enrich(r *row.Row) {
 	d := s.e.Resolve(r.PeerAddress, r.Timestamp)
 	u := s.e.Resolve(r.UpstreamAddress, r.Timestamp)
 	g := s.gateway
-	r.DownstreamKind, r.DownstreamNamespace, r.DownstreamPod, r.DownstreamNode = d.Kind, d.Namespace, d.Pod, d.Node
-	r.DownstreamOwnerKind, r.DownstreamOwnerName = d.OwnerKind, d.OwnerName
-	r.DownstreamPodLabels, r.DownstreamNamespaceLabels = d.PodLabels, d.NamespaceLabels
-	r.UpstreamKind, r.UpstreamNamespace, r.UpstreamPod, r.UpstreamNode = u.Kind, u.Namespace, u.Pod, u.Node
-	r.UpstreamOwnerKind, r.UpstreamOwnerName = u.OwnerKind, u.OwnerName
-	r.UpstreamPodLabels, r.UpstreamNamespaceLabels = u.PodLabels, u.NamespaceLabels
-	r.GatewayKind, r.GatewayNamespace, r.GatewayPod, r.GatewayNode = g.Kind, g.Namespace, g.Pod, g.Node
-	r.GatewayOwnerKind, r.GatewayOwnerName = g.OwnerKind, g.OwnerName
-	r.GatewayPodLabels, r.GatewayNamespaceLabels = g.PodLabels, g.NamespaceLabels
+	r.DownstreamKind, r.DownstreamNamespace, r.DownstreamPod, r.DownstreamNode,
+		r.DownstreamOwnerKind, r.DownstreamOwnerName, r.DownstreamPodLabels, r.DownstreamNamespaceLabels = d.columns()
+	r.UpstreamKind, r.UpstreamNamespace, r.UpstreamPod, r.UpstreamNode,
+		r.UpstreamOwnerKind, r.UpstreamOwnerName, r.UpstreamPodLabels, r.UpstreamNamespaceLabels = u.columns()
+	r.GatewayKind, r.GatewayNamespace, r.GatewayPod, r.GatewayNode,
+		r.GatewayOwnerKind, r.GatewayOwnerName, r.GatewayPodLabels, r.GatewayNamespaceLabels = g.columns()
 	s.e.resolutions.WithLabelValues(RoleDownstream, d.Kind).Inc()
 	s.e.resolutions.WithLabelValues(RoleUpstream, u.Kind).Inc()
 	s.e.resolutions.WithLabelValues(RoleGateway, g.Kind).Inc()
+}
+
+// columns lists w in the order of each role's row columns.
+func (w Workload) columns() (kind, namespace, pod, node, ownerKind, ownerName string, podLabels, namespaceLabels map[string]string) {
+	return w.Kind, w.Namespace, w.Pod, w.Node, w.OwnerKind, w.OwnerName, w.PodLabels, w.NamespaceLabels
 }
 
 // trimPod keeps only what resolution needs, bounding cache memory.
