@@ -63,9 +63,15 @@ annotation. Rendering fails without `config.cluster` or
 | `podDisruptionBudget.maxUnavailable` | `1` | |
 | `resources` | requests `500m`/`512Mi`, limit `1Gi` memory | No CPU limit |
 | `preStopSleepSeconds` | `5` | Delay before SIGTERM so Envoy stops sending |
-| `terminationGracePeriodSeconds` | `30` | |
+| `terminationGracePeriodSeconds` | `30` | Must exceed `preStopSleepSeconds` + `config.pipeline.drain_budget` (`20s`) |
 | `serviceAccount.create` / `rbac.create` | `true` | |
 | `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `imagePullSecrets`, `podAnnotations`, `podLabels` | empty | Passed through to the pod |
+
+On SIGTERM Auspex closes the ALS streams, stops the gRPC server and drains
+the queue, all within `pipeline.drain_budget` counted from SIGTERM, and drops
+what is left as `shutdown`. Keep `preStopSleepSeconds` + `drain_budget` below
+`terminationGracePeriodSeconds`, so the pod is never killed before that
+remainder is counted.
 
 ## ALS TLS
 

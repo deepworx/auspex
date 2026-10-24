@@ -185,6 +185,7 @@ resources:
 
 # Delay before SIGTERM so Envoy stops sending to a terminating pod.
 preStopSleepSeconds: 5
+# Keep above preStopSleepSeconds + config.pipeline.drain_budget (20s).
 terminationGracePeriodSeconds: 30
 
 serviceAccount:

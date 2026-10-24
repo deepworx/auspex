@@ -37,6 +37,10 @@ import (
 // lets the streams on a connection reach their own max age.
 const maxConnectionAge = 30 * time.Minute
 
+// grpcStopTimeout bounds the graceful stop of the ALS server, in case a
+// handler does not return.
+const grpcStopTimeout = 5 * time.Second
+
 // Options carries the dependencies that tests replace. Zero values select
 // the production implementation.
 type Options struct {
@@ -171,15 +175,15 @@ func (s *Service) notShuttingDown() bool { return !s.shuttingDown.Load() }
 
 // Run serves until ctx is cancelled, then shuts down: readiness turns
 // false, streams close with OK, the ALS listener stops, the pipeline drains
-// within its budget and finally the admin port closes.
+// and finally the admin port closes. The drain budget counts from the start
+// of shutdown and covers all steps up to the drained pipeline.
 func (s *Service) Run(ctx context.Context) error {
 	defer s.sink.Close()
 	g, ctx := errgroup.WithContext(ctx)
 	s.kubernetes.Start(ctx)
 	defer s.kubernetes.Shutdown()
-	pipelineCtx, stopPipeline := context.WithCancel(context.WithoutCancel(ctx))
 	pipelineDone := make(chan error, 1)
-	go func() { pipelineDone <- s.pipeline.Run(pipelineCtx) }()
+	go func() { pipelineDone <- s.pipeline.Run(ctx) }()
 
 	g.Go(func() error {
 		if err := s.alsServer.Serve(s.alsListener); err != nil {
@@ -204,8 +208,8 @@ func (s *Service) Run(ctx context.Context) error {
 		<-ctx.Done()
 		s.shuttingDown.Store(true)
 		s.ingest.CloseStreams()
-		stopGRPC(s.alsServer, 5*time.Second)
-		stopPipeline()
+		stopGRPC(s.alsServer, min(grpcStopTimeout, s.cfg.Pipeline.DrainBudget))
+		s.pipeline.Close()
 		pipelineErr := <-pipelineDone
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

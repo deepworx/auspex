@@ -46,6 +46,12 @@ type Pipeline struct {
 	queue   chan *row.Row
 	dropped *metrics.Dropped
 	metrics *pipelineMetrics
+
+	// mu orders Enqueue before Close, so no row reaches the queue once the
+	// inserters may have stopped draining it.
+	mu      sync.RWMutex
+	closed  bool
+	closing chan struct{}
 }
 
 // New returns a pipeline writing to writer and registers its metrics.
@@ -58,13 +64,21 @@ func New(cfg config.Pipeline, clk clock.WithTicker, writer Writer, dropped *metr
 		logger:  logger,
 		queue:   make(chan *row.Row, cfg.QueueSize),
 		dropped: dropped,
+		closing: make(chan struct{}),
 	}
 	p.metrics = newMetrics(reg, cfg.QueueSize, func() int { return len(p.queue) })
 	return p
 }
 
-// Enqueue adds a row, dropping it when the queue is full.
+// Enqueue adds a row, dropping it when the queue is full or as shutdown
+// once the pipeline is closed.
 func (p *Pipeline) Enqueue(r *row.Row) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed {
+		p.dropped.Add(metrics.DropShutdown, 1)
+		return
+	}
 	p.metrics.inFlight.Inc()
 	select {
 	case p.queue <- r:
@@ -74,10 +88,10 @@ func (p *Pipeline) Enqueue(r *row.Row) {
 	}
 }
 
-// Run drains the queue with the inserter pool until ctx is cancelled, then
-// flushes what the queue and the batches hold within the drain budget and
-// drops the remainder as shutdown. Enqueue must not be called once ctx is
-// cancelled.
+// Run drains the queue with the inserter pool until Close, then flushes
+// what the queue and the batches hold and drops the remainder as shutdown.
+// Cancelling ctx marks the start of shutdown: the drain budget counts from
+// then, so the time until Close is spent from the same budget.
 func (p *Pipeline) Run(ctx context.Context) error {
 	writeCtx, expire := context.WithCancel(context.WithoutCancel(ctx))
 	defer expire()
@@ -85,19 +99,31 @@ func (p *Pipeline) Run(ctx context.Context) error {
 
 	var wg sync.WaitGroup
 	for range p.cfg.Inserters {
-		wg.Go(func() { p.insert(ctx, writeCtx) })
+		wg.Go(func() { p.insert(writeCtx) })
 	}
 	wg.Wait()
 	p.dropQueued()
 	return nil
 }
 
-// expireAfterBudget cancels writes once the drain budget after ctx has
-// elapsed. The budget is wall-clock time, like the pod's termination grace
-// period it must fit into.
+// Close stops accepting rows and lets Run drain and return. Rows enqueued
+// afterwards are dropped as shutdown.
+func (p *Pipeline) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		close(p.closing)
+	}
+}
+
+// expireAfterBudget cancels writes once the drain budget after the start of
+// shutdown has elapsed. The budget is wall-clock time, like the pod's
+// termination grace period it must fit into.
 func (p *Pipeline) expireAfterBudget(ctx, writeCtx context.Context, expire context.CancelFunc) {
 	select {
 	case <-ctx.Done():
+	case <-p.closing:
 	case <-writeCtx.Done():
 		return
 	}
@@ -110,9 +136,9 @@ func (p *Pipeline) expireAfterBudget(ctx, writeCtx context.Context, expire conte
 	}
 }
 
-// insert batches until ctx is cancelled. Writes use writeCtx, so a batch in
-// flight at shutdown keeps its chance within the drain budget.
-func (p *Pipeline) insert(ctx, writeCtx context.Context) {
+// insert batches until Close. Writes use writeCtx, so a batch in flight at
+// shutdown keeps its chance within the drain budget.
+func (p *Pipeline) insert(writeCtx context.Context) {
 	ticker := p.clock.NewTicker(p.cfg.FlushInterval)
 	defer ticker.Stop()
 
@@ -123,7 +149,7 @@ func (p *Pipeline) insert(ctx, writeCtx context.Context) {
 			p.add(writeCtx, b, r)
 		case <-ticker.C():
 			p.flush(writeCtx, b, TriggerInterval)
-		case <-ctx.Done():
+		case <-p.closing:
 			p.drain(writeCtx, b)
 			return
 		}
@@ -173,6 +199,10 @@ func (p *Pipeline) add(ctx context.Context, b *batch, r *row.Row) {
 func (p *Pipeline) flush(ctx context.Context, b *batch, trigger string) {
 	n := len(b.rows)
 	if n == 0 {
+		return
+	}
+	if ctx.Err() != nil {
+		p.drop(b, metrics.DropShutdown)
 		return
 	}
 	p.metrics.flushes.WithLabelValues(trigger).Inc()
