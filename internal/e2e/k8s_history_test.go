@@ -91,16 +91,15 @@ func TestDeletedPodStopsResolvingAfterTombstoneRetention(t *testing.T) {
 		}),
 		harness.WithKubeObjects(createdAt(pod("shop", "frontend-0", "worker-1", "10.244.1.5"), harness.Epoch.Add(-time.Hour))),
 	)
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw-1"})
 	longConnection := harness.Epoch.Add(-30 * time.Minute)
 
 	deletePod(t, h, "shop", "frontend-0")
 	awaitMetric(t, h, tombstones, 1)
-	stream.SendHTTP(t, upstreamEntryAt(longConnection, "10.244.1.5"))
+	h.OpenStream(t, harness.Identifier{NodeID: "gw-1"}).SendHTTP(t, upstreamEntryAt(longConnection, "10.244.1.5"))
 	upstreamPodsByStart(t, h, 1)
 	h.Clock.Step(5 * time.Minute)
 	awaitMetric(t, h, tombstones, 0)
-	stream.SendHTTP(t, upstreamEntryAt(longConnection.Add(time.Second), "10.244.1.5"))
+	h.OpenStream(t, harness.Identifier{NodeID: "gw-1"}).SendHTTP(t, upstreamEntryAt(longConnection.Add(time.Second), "10.244.1.5"))
 
 	assertEqual(t, "upstream workloads", upstreamPodsByStart(t, h, 2), strings.Join([]string{
 		"pod shop/frontend-0 /",
