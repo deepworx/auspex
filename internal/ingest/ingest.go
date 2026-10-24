@@ -15,6 +15,7 @@ import (
 
 	"github.com/deepworx/auspex/internal/enrich"
 	"github.com/deepworx/auspex/internal/mapper"
+	"github.com/deepworx/auspex/internal/metrics"
 	"github.com/deepworx/auspex/internal/row"
 )
 
@@ -28,15 +29,18 @@ type Server struct {
 	alsv3.UnimplementedAccessLogServiceServer
 
 	cluster   string
+	mapper    *mapper.Mapper
 	queue     Queue
 	enrichers []enrich.Enricher
+	dropped   *metrics.Dropped
 	logger    *slog.Logger
 }
 
 // New returns an ALS server that tags rows with cluster and hands them to
-// queue after running enrichers in order.
-func New(cluster string, queue Queue, enrichers []enrich.Enricher, logger *slog.Logger) *Server {
-	return &Server{cluster: cluster, queue: queue, enrichers: enrichers, logger: logger}
+// queue after running enrichers in order. Entries the mapper rejects are
+// counted as invalid drops.
+func New(cluster string, m *mapper.Mapper, queue Queue, enrichers []enrich.Enricher, dropped *metrics.Dropped, logger *slog.Logger) *Server {
+	return &Server{cluster: cluster, mapper: m, queue: queue, enrichers: enrichers, dropped: dropped, logger: logger}
 }
 
 // StreamAccessLogs receives until the client closes the stream.
@@ -66,13 +70,12 @@ func (st *streamState) handle(msg *alsv3.StreamAccessLogsMessage) {
 	if !st.started {
 		st.start(msg.GetIdentifier())
 	}
+	m := st.server.mapper
 	for _, entry := range msg.GetHttpLogs().GetLogEntry() {
-		r, err := mapper.HTTP(st.source, entry)
-		if err != nil {
-			st.server.logger.Debug("dropping invalid entry", "error", err)
-			continue
-		}
-		st.enqueue(&r)
+		st.enqueue(m.HTTP(st.source, entry))
+	}
+	for _, entry := range msg.GetTcpLogs().GetLogEntry() {
+		st.enqueue(m.TCP(st.source, entry))
 	}
 }
 
@@ -91,11 +94,16 @@ func (st *streamState) start(id *alsv3.StreamAccessLogsMessage_Identifier) {
 	}
 }
 
-func (st *streamState) enqueue(r *row.Row) {
-	for _, e := range st.enrichers {
-		e.Enrich(r)
+func (st *streamState) enqueue(r row.Row, err error) {
+	if err != nil {
+		st.server.logger.Debug("dropping invalid entry", "error", err)
+		st.server.dropped.Add(metrics.DropInvalid, 1)
+		return
 	}
-	st.server.queue.Enqueue(r)
+	for _, e := range st.enrichers {
+		e.Enrich(&r)
+	}
+	st.server.queue.Enqueue(&r)
 }
 
 func peerAddr(stream alsv3.AccessLogService_StreamAccessLogsServer) netip.Addr {
