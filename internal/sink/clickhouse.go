@@ -39,7 +39,13 @@ func Open(cfg config.ClickHouse) (*ClickHouse, error) {
 	if err != nil {
 		return nil, err
 	}
-	password, err := readPassword(cfg.PasswordFile)
+	username := cfg.Username
+	if cfg.UsernameFile != "" {
+		if username, err = readSecret("clickhouse.username_file", cfg.UsernameFile); err != nil {
+			return nil, err
+		}
+	}
+	password, err := readSecret("clickhouse.password_file", cfg.PasswordFile)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +54,7 @@ func Open(cfg config.ClickHouse) (*ClickHouse, error) {
 		Addr:        []string{u.Host},
 		HttpUrlPath: u.Path,
 		TLS:         tlsConfig,
-		Auth:        clickhouse.Auth{Username: cfg.Username, Password: password},
+		Auth:        clickhouse.Auth{Username: username, Password: password},
 		Compression: &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
 		Settings: clickhouse.Settings{
 			"async_insert":                  1,
@@ -102,13 +108,13 @@ func tlsConfig(caFile string) (*tls.Config, error) {
 	return cfg, nil
 }
 
-func readPassword(path string) (string, error) {
+func readSecret(key, path string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("clickhouse.password_file: %w", err)
+		return "", fmt.Errorf("%s: %w", key, err)
 	}
 	return strings.TrimRight(string(data), "\r\n"), nil
 }

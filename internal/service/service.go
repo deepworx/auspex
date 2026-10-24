@@ -22,6 +22,7 @@ import (
 	"github.com/deepworx/auspex/internal/admin"
 	"github.com/deepworx/auspex/internal/config"
 	"github.com/deepworx/auspex/internal/enrich"
+	"github.com/deepworx/auspex/internal/geoip"
 	"github.com/deepworx/auspex/internal/ingest"
 	"github.com/deepworx/auspex/internal/k8s"
 	"github.com/deepworx/auspex/internal/mapper"
@@ -58,6 +59,7 @@ type Service struct {
 
 	sink       *sink.ClickHouse
 	pipeline   *pipeline.Pipeline
+	geoip      *geoip.Enricher
 	kubernetes *k8s.Enricher
 
 	alsListener net.Listener
@@ -91,7 +93,8 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	}
 	s.pipeline = pipeline.New(pipeline.DefaultSettings, opts.Clock, s.sink, opts.Logger)
 
-	enrichers := []enrich.Enricher{s.kubernetes}
+	s.geoip = geoip.New(cfg.GeoIP, opts.Clock, registry, opts.Logger)
+	enrichers := []enrich.Enricher{s.geoip, s.kubernetes}
 	var alsOpts []grpc.ServerOption
 	if cfg.ALS.TLS.Enabled() {
 		s.alsTLS, err = ingest.NewTLS(cfg.ALS.TLS, registry, opts.Logger)
@@ -173,6 +176,10 @@ func (s *Service) Run(ctx context.Context) error {
 		if err := s.adminServer.Serve(s.adminListener); !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("admin server: %w", err)
 		}
+		return nil
+	})
+	g.Go(func() error {
+		s.geoip.Run(ctx)
 		return nil
 	})
 	g.Go(func() error {

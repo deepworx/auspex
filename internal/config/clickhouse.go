@@ -13,6 +13,8 @@ type ClickHouse struct {
 	// Database holds the access_logs table.
 	Database string `yaml:"database"`
 	Username string `yaml:"username"`
+	// UsernameFile, when set, holds the username and takes precedence over Username.
+	UsernameFile string `yaml:"username_file"`
 	// PasswordFile holds the password; secrets are only ever passed as files.
 	PasswordFile string `yaml:"password_file"`
 	// CAFile optionally points to a PEM bundle used instead of the system roots.

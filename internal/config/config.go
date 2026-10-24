@@ -19,6 +19,7 @@ type Config struct {
 	ClickHouse      ClickHouse      `yaml:"clickhouse"`
 	ALS             ALS             `yaml:"als"`
 	Admin           Admin           `yaml:"admin"`
+	GeoIP           GeoIP           `yaml:"geoip"`
 	DynamicMetadata DynamicMetadata `yaml:"dynamic_metadata"`
 	Kubernetes      Kubernetes      `yaml:"kubernetes"`
 }
@@ -29,6 +30,7 @@ func Default() Config {
 		ClickHouse: defaultClickHouse(),
 		ALS:        defaultALS(),
 		Admin:      defaultAdmin(),
+		GeoIP:      defaultGeoIP(),
 		Kubernetes: defaultKubernetes(),
 	}
 }
@@ -66,6 +68,7 @@ func (c Config) Validate() error {
 	errs = append(errs, c.ClickHouse.validate()...)
 	errs = append(errs, c.ALS.validate()...)
 	errs = append(errs, c.Admin.validate()...)
+	errs = append(errs, c.GeoIP.validate()...)
 	errs = append(errs, c.DynamicMetadata.validate()...)
 	errs = append(errs, c.Kubernetes.validate()...)
 	if err := errors.Join(errs...); err != nil {
