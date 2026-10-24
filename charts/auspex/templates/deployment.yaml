@@ -1,5 +1,7 @@
 {{- $ca := .Values.clickhouse.ca }}
 {{- $alsTLSSecret := include "auspex.alsTLSSecretName" . }}
+{{- $geoipVolume := include "auspex.geoipVolume" . }}
+{{- $updater := .Values.geoip.updater }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -123,6 +125,43 @@ spec:
               mountPath: /etc/auspex/als-tls
               readOnly: true
             {{- end }}
+            {{- if $geoipVolume }}
+            - name: geoip
+              mountPath: /var/lib/auspex/geoip
+              readOnly: true
+            {{- end }}
+        {{- if $updater.enabled }}
+        - name: geoipupdate
+          image: "{{ $updater.image.repository }}:{{ $updater.image.tag }}"
+          imagePullPolicy: {{ $updater.image.pullPolicy }}
+          env:
+            - name: GEOIPUPDATE_ACCOUNT_ID_FILE
+              value: /etc/geoipupdate/accountID
+            - name: GEOIPUPDATE_LICENSE_KEY_FILE
+              value: /etc/geoipupdate/licenseKey
+            - name: GEOIPUPDATE_EDITION_IDS
+              value: {{ join " " $updater.editions | quote }}
+            - name: GEOIPUPDATE_FREQUENCY
+              value: {{ $updater.frequencyHours | quote }}
+            - name: GEOIPUPDATE_DB_DIR
+              value: /var/lib/geoip
+          resources:
+            {{- toYaml $updater.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            privileged: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: geoip
+              mountPath: /var/lib/geoip
+            - name: geoipupdate-credentials
+              mountPath: /etc/geoipupdate
+              readOnly: true
+            - name: geoipupdate-tmp
+              mountPath: /tmp
+        {{- end }}
       volumes:
         - name: config
           configMap:
@@ -154,4 +193,15 @@ spec:
         - name: als-tls
           secret:
             secretName: {{ $alsTLSSecret }}
+        {{- end }}
+        {{- with $geoipVolume }}
+        - name: geoip
+          {{- . | nindent 10 }}
+        {{- end }}
+        {{- if $updater.enabled }}
+        - name: geoipupdate-credentials
+          secret:
+            secretName: {{ $updater.existingSecret }}
+        - name: geoipupdate-tmp
+          emptyDir: {}
         {{- end }}

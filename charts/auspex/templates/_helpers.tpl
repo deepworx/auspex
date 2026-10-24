@@ -57,6 +57,7 @@ and ports the chart mounts and exposes injected over it.
 {{- $injected := dict
   "clickhouse" $clickhouse
   "als" $als
+  "geoip" (include "auspex.geoipConfig" . | fromYaml)
   "admin" (dict "listen_address" (printf ":%d" (int .Values.service.adminPort))) }}
 {{- toYaml (mergeOverwrite (deepCopy .Values.config) $injected) }}
 {{- end }}
@@ -75,6 +76,39 @@ ALS TLS is off.
 {{- else if ne $tls.mode "none" }}
 {{- fail (printf "als.tls.mode must be none, existingSecret or certManager, not %q" $tls.mode) }}
 {{- end }}
+{{- end }}
+
+{{/*
+auspex.geoipVolume is the pod volume source holding the MMDB files, empty
+when Geo/ASN is off.
+*/}}
+{{- define "auspex.geoipVolume" -}}
+{{- $geoip := .Values.geoip }}
+{{- if and $geoip.updater.enabled $geoip.volume }}
+{{- fail "set only one of geoip.updater.enabled and geoip.volume" }}
+{{- end }}
+{{- if $geoip.updater.enabled }}
+{{- $_ := required "geoip.updater.existingSecret is required when geoip.updater.enabled" $geoip.updater.existingSecret }}
+{{- toYaml (dict "emptyDir" dict) }}
+{{- else if $geoip.volume }}
+{{- toYaml $geoip.volume }}
+{{- end }}
+{{- end }}
+
+{{/*
+auspex.geoipConfig is the injected geoip config section.
+*/}}
+{{- define "auspex.geoipConfig" -}}
+{{- $geoip := dict }}
+{{- if include "auspex.geoipVolume" . }}
+{{- with .Values.geoip.cityFile }}
+{{- $_ := set $geoip "city_database" (printf "/var/lib/auspex/geoip/%s" .) }}
+{{- end }}
+{{- with .Values.geoip.asnFile }}
+{{- $_ := set $geoip "asn_database" (printf "/var/lib/auspex/geoip/%s" .) }}
+{{- end }}
+{{- end }}
+{{- toYaml $geoip }}
 {{- end }}
 
 {{/*
