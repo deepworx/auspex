@@ -13,15 +13,17 @@ kubectl create secret generic auspex-clickhouse \
   --from-file=password=./clickhouse-password
 ```
 
-Then install the chart:
+Then install a released version of the chart from its OCI registry. The
+repository README names the registry; `<chart-reference>` below stands for it:
 
 ```sh
-helm install auspex ./charts/auspex \
+helm install auspex oci://<chart-reference> --version <version> \
   --set config.cluster=my-cluster \
   --set config.clickhouse.url=https://clickhouse.example.com:8443 \
-  --set clickhouse.existingSecret=auspex-clickhouse \
-  --set image.repository=<registry>/auspex
+  --set clickhouse.existingSecret=auspex-clickhouse
 ```
+
+Each chart version deploys the image of the same version (`appVersion`).
 
 Envoy sends access logs to the Service `auspex.<namespace>:8080` (port name
 `grpc`). Metrics, liveness and readiness are served on port `8081` (`admin`).
@@ -54,7 +56,7 @@ annotation. Rendering fails without `config.cluster` or
 | `clickhouse.usernameKey` / `passwordKey` | `username` / `password` | Keys in that Secret |
 | `clickhouse.ca.existingSecret` / `existingConfigMap` | `""` | Optional CA bundle; system roots otherwise |
 | `clickhouse.ca.key` | `ca.crt` | Key of the CA bundle |
-| `image.repository` | `registry.example.com/auspex` | Placeholder; set it per install |
+| `image.repository` | `ghcr.io/deepworx/auspex` | Public image published with each release |
 | `image.tag` | chart `appVersion` | |
 | `autoscaling.enabled` | `true` | HPA on CPU; `replicaCount` applies when disabled |
 | `autoscaling.minReplicas` / `maxReplicas` | `2` / `10` | |

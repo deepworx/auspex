@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 func TestSchedulingValuesPassThrough(t *testing.T) {
@@ -65,16 +67,69 @@ image:
   repository: registry.example.org/team/auspex
 `)
 	image := deployment(t, m).Spec.Template.Spec.Containers[0].Image
-	assertEqual(t, "image", image, "registry.example.org/team/auspex:0.1.0")
+	assertEqual(t, "image", image, "registry.example.org/team/auspex:"+chartAppVersion(t))
 }
 
-var internalNames = regexp.MustCompile(`(?i)deep\s*worx`)
+func TestImageDefaultsToThePublishedImage(t *testing.T) {
+	image := deployment(t, render(t, requiredValues)).Spec.Template.Spec.Containers[0].Image
+	assertEqual(t, "image", image, "ghcr.io/deepworx/auspex:"+chartAppVersion(t))
+}
+
+// chartAppVersion reads appVersion from Chart.yaml, which release-please bumps
+// on every release.
+func chartAppVersion(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(chartDir, "Chart.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chart struct {
+		AppVersion string `json:"appVersion"`
+	}
+	if err := yaml.Unmarshal(data, &chart); err != nil {
+		t.Fatal(err)
+	}
+	if chart.AppVersion == "" {
+		t.Fatal("Chart.yaml has no appVersion")
+	}
+	return chart.AppVersion
+}
+
+var (
+	internalNames = regexp.MustCompile(`(?i)deep\s*worx`)
+	// publishedImage is the default image.repository, the one internal name
+	// the chart may carry.
+	publishedImage = regexp.MustCompile(`ghcr\.io/deepworx/auspex([^A-Za-z0-9_./-]|$)`)
+)
+
+// internalName returns the first internal name in data outside the
+// published image reference, or "" if there is none.
+func internalName(data []byte) string {
+	rest := publishedImage.ReplaceAll(data, []byte("$1"))
+	return string(internalNames.Find(rest))
+}
+
+func TestInternalNameCheckExemptsOnlyThePublishedImage(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want string
+	}{
+		{"repository: ghcr.io/deepworx/auspex\n", ""},
+		{`image: "ghcr.io/deepworx/auspex:1.2.3"`, ""},
+		{"repository: ghcr.io/deepworx/auspex-debug", "deepworx"},
+		{"oci://ghcr.io/deepworx/charts/auspex", "deepworx"},
+		{"repository: ghcr.io/DeepWorx/auspex", "DeepWorx"},
+		{"ghcr.io/deepworx/auspex and Deep Worx GmbH", "Deep Worx"},
+	} {
+		assertEqual(t, tc.text, internalName([]byte(tc.text)), tc.want)
+	}
+}
 
 func TestRenderedDefaultsContainNoInternalNames(t *testing.T) {
 	m := render(t, requiredValues)
 	for key, doc := range m {
-		if loc := internalNames.FindIndex(doc); loc != nil {
-			t.Errorf("%s contains %q", key, doc[loc[0]:loc[1]])
+		if name := internalName(doc); name != "" {
+			t.Errorf("%s contains %q", key, name)
 		}
 	}
 }
@@ -88,8 +143,8 @@ func TestChartSourcesContainNoInternalNames(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if loc := internalNames.FindIndex(data); loc != nil {
-			t.Errorf("%s contains %q", path, data[loc[0]:loc[1]])
+		if name := internalName(data); name != "" {
+			t.Errorf("%s contains %q", path, name)
 		}
 		return nil
 	})

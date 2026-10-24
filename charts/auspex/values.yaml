@@ -144,8 +144,7 @@ metrics:
         severity: warning
 
 image:
-  # Placeholder until the image registry is decided; override per install.
-  repository: registry.example.com/auspex
+  repository: ghcr.io/deepworx/auspex
   # Defaults to the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent
