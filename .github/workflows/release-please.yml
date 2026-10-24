@@ -3,6 +3,11 @@ name: Release Please
 # Merging the release PR tags vX.Y.Z and creates the GitHub release. Tags
 # pushed with GITHUB_TOKEN don't trigger other workflows, so the image and the
 # chart are published by later jobs of this same run.
+#
+# The image and the chart are signed keyless with cosign. The Fulcio
+# certificate names this file and refs/heads/main, so consumers verify against
+# SIGNING_IDENTITY: renaming this file or running it from another ref changes
+# the identity and breaks the documented verify commands.
 on:
   push:
     branches:
@@ -19,6 +24,10 @@ env:
   IMAGE: ghcr.io/deepworx/auspex
   CHART_REGISTRY: oci://ghcr.io/deepworx/charts
   HELM_VERSION: v4.3.0
+  COSIGN_VERSION: v3.1.4
+  SYFT_VERSION: v1.55.0
+  SIGNING_IDENTITY: https://github.com/deepworx/auspex/.github/workflows/release-please.yml@refs/heads/main
+  SIGNING_ISSUER: https://token.actions.githubusercontent.com
 
 jobs:
   release-please:
@@ -46,12 +55,26 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      platforms: ${{ steps.platforms.outputs.platforms }}
     env:
       VERSION: ${{ needs.release-please.outputs.version }}
+      TAG: ${{ needs.release-please.outputs.tag_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - id: syft
+        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          syft-version: ${{ env.SYFT_VERSION }}
 
       - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4
 
@@ -76,6 +99,7 @@ jobs:
 
       # The Dockerfile cross-compiles on the build platform, so arm64 needs no QEMU.
       - name: Build and push
+        id: build
         uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7
         with:
           context: .
@@ -92,16 +116,125 @@ jobs:
           cache-from: type=gha,scope=auspex
           cache-to: type=gha,mode=max,scope=auspex
 
+      # Everything below addresses the image by digest, never by tag. The
+      # index also lists BuildKit's attestation manifests (platform unknown).
+      - name: List platform images
+        id: platforms
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          platforms="$(docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --raw |
+            jq --compact-output '[.manifests[]
+              | select(.platform.os != "unknown")
+              | {platform: "\(.platform.os)-\(.platform.architecture)", digest}]')"
+          if [[ "$(jq length <<<"${platforms}")" != 2 ]]; then
+            echo "::error::Expected 2 platform images in ${IMAGE}@${DIGEST}, got ${platforms}" >&2
+            exit 1
+          fi
+          echo "platforms=${platforms}" >> "${GITHUB_OUTPUT}"
+
+      # Tags and the chart's default image resolve to the index, so the index
+      # carries the signature and the provenance.
+      - name: Sign image and attest provenance
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          predicate="${RUNNER_TEMP}/image.provenance.json"
+          SOURCE_REF="refs/tags/${TAG}" SOURCE_COMMIT="$(git rev-parse HEAD)" \
+            .github/scripts/slsa-provenance.sh > "${predicate}"
+          cosign sign --yes "${IMAGE}@${DIGEST}"
+          cosign attest --yes --type slsaprovenance1 --predicate "${predicate}" "${IMAGE}@${DIGEST}"
+
+      # An SBOM describes one filesystem, so each platform image gets its own.
+      - name: Generate and attest SBOMs
+        env:
+          PLATFORMS: ${{ steps.platforms.outputs.platforms }}
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          set -euo pipefail
+          jq --raw-output '.[] | "\(.platform) \(.digest)"' <<<"${PLATFORMS}" |
+            while read -r platform digest; do
+              spdx="${RUNNER_TEMP}/${platform}.spdx.json"
+              cyclonedx="${RUNNER_TEMP}/${platform}.cdx.json"
+              "${SYFT}" scan --quiet "registry:${IMAGE}@${digest}" \
+                --output "spdx-json=${spdx}" --output "cyclonedx-json=${cyclonedx}"
+              cosign attest --yes --type spdxjson --predicate "${spdx}" "${IMAGE}@${digest}"
+              cosign attest --yes --type cyclonedx --predicate "${cyclonedx}" "${IMAGE}@${digest}"
+            done
+
+      - name: Verify signature and attestations
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PLATFORMS: ${{ steps.platforms.outputs.platforms }}
+        run: |
+          set -euo pipefail
+          verify=(--certificate-identity "${SIGNING_IDENTITY}" --certificate-oidc-issuer "${SIGNING_ISSUER}")
+          cosign verify "${verify[@]}" "${IMAGE}@${DIGEST}" > /dev/null
+          cosign verify-attestation "${verify[@]}" --type slsaprovenance1 "${IMAGE}@${DIGEST}" > /dev/null
+          for digest in $(jq --raw-output '.[].digest' <<<"${PLATFORMS}"); do
+            cosign verify-attestation "${verify[@]}" --type spdxjson "${IMAGE}@${digest}" > /dev/null
+            cosign verify-attestation "${verify[@]}" --type cyclonedx "${IMAGE}@${digest}" > /dev/null
+          done
+
+  sboms:
+    name: Upload SBOMs
+    needs: [release-please, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    env:
+      VERSION: ${{ needs.release-please.outputs.version }}
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Takes the SBOMs out of the verified attestations, the way the README
+      # tells consumers to, so the assets match what is attested.
+      - name: Upload SBOMs to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLATFORMS: ${{ needs.image.outputs.platforms }}
+        run: |
+          set -euo pipefail
+          verify=(--certificate-identity "${SIGNING_IDENTITY}" --certificate-oidc-issuer "${SIGNING_ISSUER}")
+          assets=()
+          for entry in $(jq --raw-output '.[] | "\(.platform)=\(.digest)"' <<<"${PLATFORMS}"); do
+            platform="${entry%%=*}"
+            digest="${entry#*=}"
+            for format in spdxjson=spdx cyclonedx=cdx; do
+              file="${RUNNER_TEMP}/auspex-${VERSION}-${platform}.${format#*=}.json"
+              cosign verify-attestation "${verify[@]}" --type "${format%%=*}" "${IMAGE}@${digest}" |
+                jq --slurp '.[0].payload | @base64d | fromjson | .predicate' > "${file}"
+              assets+=("${file}")
+            done
+          done
+          gh release upload "${TAG}" "${assets[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
+
   chart:
     name: Publish chart
-    # After the image, so a published chart never points at a missing image.
+    # After the image is signed and verified, so a published chart never
+    # points at a missing or unsigned image.
     needs: [release-please, image]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+      id-token: write
     env:
       VERSION: ${{ needs.release-please.outputs.version }}
+      TAG: ${{ needs.release-please.outputs.tag_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,6 +243,18 @@ jobs:
       - uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5
         with:
           version: ${{ env.HELM_VERSION }}
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      # For cosign; helm keeps its own registry login.
+      - name: Log in to ghcr.io
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       # release-please bumps both fields through the extra-files annotations.
       - name: Check the chart version
@@ -127,16 +272,49 @@ jobs:
         run: helm package charts/auspex --destination "${RUNNER_TEMP}/chart"
 
       - name: Push chart
+        id: push
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           helm registry login ghcr.io --username "${REGISTRY_USER}" --password-stdin <<<"${REGISTRY_PASSWORD}"
-          helm push "${RUNNER_TEMP}/chart/auspex-${VERSION}.tgz" "${CHART_REGISTRY}"
+          output="$(helm push "${RUNNER_TEMP}/chart/auspex-${VERSION}.tgz" "${CHART_REGISTRY}")"
+          echo "${output}"
+          digest="$(awk '$1 == "Digest:" { print $2 }' <<<"${output}")"
+          if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::helm push printed no chart digest" >&2
+            exit 1
+          fi
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Sign chart and attest provenance
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          chart="${CHART_REGISTRY#oci://}/auspex@${DIGEST}"
+          predicate="${RUNNER_TEMP}/chart.provenance.json"
+          SOURCE_REF="refs/tags/${TAG}" SOURCE_COMMIT="$(git rev-parse HEAD)" \
+            .github/scripts/slsa-provenance.sh > "${predicate}"
+          cosign sign --yes "${chart}"
+          cosign attest --yes --type slsaprovenance1 --predicate "${predicate}" "${chart}"
+
+      - name: Verify signature and attestation
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          chart="${CHART_REGISTRY#oci://}/auspex@${DIGEST}"
+          verify=(--certificate-identity "${SIGNING_IDENTITY}" --certificate-oidc-issuer "${SIGNING_ISSUER}")
+          cosign verify "${verify[@]}" "${chart}" > /dev/null
+          cosign verify-attestation "${verify[@]}" --type slsaprovenance1 "${chart}" > /dev/null
           {
             echo "## Published ${VERSION}"
             echo
-            echo "- Image: \`${IMAGE}:${VERSION}\`"
-            echo "- Chart: \`helm install auspex ${CHART_REGISTRY}/auspex --version ${VERSION}\`"
+            echo "- Image: \`${IMAGE}:${VERSION}\` (\`${IMAGE_DIGEST}\`)"
+            echo "- Chart: \`helm install auspex ${CHART_REGISTRY}/auspex --version ${VERSION}\` (\`${DIGEST}\`)"
+            echo
+            echo "Both are signed by \`${SIGNING_IDENTITY}\`."
           } >> "${GITHUB_STEP_SUMMARY}"
