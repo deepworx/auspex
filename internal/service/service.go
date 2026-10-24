@@ -95,7 +95,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.kubernetes = k8s.New(client, cfg.Kubernetes.PodPrefixes(), registry)
+	s.kubernetes = k8s.New(client, cfg.Kubernetes, opts.Clock, registry)
 
 	s.sink, err = sink.Open(cfg.ClickHouse, opts.Clock, registry)
 	if err != nil {

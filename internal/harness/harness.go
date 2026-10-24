@@ -18,8 +18,10 @@ import (
 	"github.com/deepworx/auspex/internal/service"
 )
 
-// Epoch is the fake clock's start time.
-var Epoch = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+// Epoch is the fake clock's start time. It is recent: the table's TTL is
+// relative to the real time, and ClickHouse may drop parts with older
+// timestamps while a test still reads them.
+var Epoch = time.Now().UTC().Truncate(time.Second)
 
 // Harness is one Auspex instance assembled in-process for a test.
 type Harness struct {
@@ -40,8 +42,9 @@ type Harness struct {
 	// certificates). Tests may replace files in it to exercise hot reloads.
 	Dir string
 
-	service *service.Service
-	proxy   *pausableProxy
+	service     *service.Service
+	proxy       *pausableProxy
+	kubeWatches *kubeWatches
 	lifecycle
 }
 
@@ -80,6 +83,7 @@ func New(t testing.TB, opts ...Option) *Harness {
 		ClickHouse: ch,
 		Dir:        t.TempDir(),
 	}
+	h.kubeWatches = trackKubeWatches(h.Kubernetes)
 	if s.kubeGate != nil {
 		gateKubeLists(h.Kubernetes, s.kubeGate)
 	}
@@ -132,13 +136,15 @@ func New(t testing.TB, opts ...Option) *Harness {
 	return h
 }
 
-// AwaitReady waits until /readyz reports ready.
+// AwaitReady waits until /readyz reports ready and every informer watches
+// the fake clientset, so the test may mutate it.
 func (h *Harness) AwaitReady(t testing.TB) {
 	t.Helper()
 	h.Await(t, func() (bool, string) {
 		code, body := h.AdminGet(t, "/readyz")
 		return code == http.StatusOK, fmt.Sprintf("/readyz = %d %s", code, body)
 	})
+	h.awaitKubeWatches(t)
 }
 
 // AdminGet performs a GET against the admin port and returns status and body.

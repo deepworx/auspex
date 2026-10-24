@@ -28,9 +28,11 @@ func newResolutions() *prometheus.CounterVec {
 func (e *Enricher) register(reg prometheus.Registerer) {
 	reg.MustRegister(e.resolutions)
 	for resource, informer := range map[string]cache.SharedIndexInformer{
-		"pods":       e.pods,
-		"nodes":      e.nodes,
-		"namespaces": e.namespaces,
+		"pods":        e.pods,
+		"nodes":       e.nodes,
+		"namespaces":  e.namespaces,
+		"replicasets": e.replicaSets,
+		"jobs":        e.jobs,
 	} {
 		labels := prometheus.Labels{"resource": resource}
 		reg.MustRegister(
@@ -55,4 +57,11 @@ func (e *Enricher) register(reg prometheus.Registerer) {
 			}, func() float64 { return float64(len(informer.GetStore().ListKeys())) }),
 		)
 	}
+	reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace:   metrics.Namespace,
+		Subsystem:   subsystem,
+		Name:        "cache_objects",
+		Help:        "Objects held in the informer cache.",
+		ConstLabels: prometheus.Labels{"resource": "pod_tombstones"},
+	}, func() float64 { return float64(e.history.tombstones()) }))
 }
