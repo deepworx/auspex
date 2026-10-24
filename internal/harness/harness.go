@@ -51,6 +51,7 @@ type Option func(*settings)
 type settings struct {
 	configure   []func(*config.Config, string)
 	kubeObjects []runtime.Object
+	kubeGate    <-chan struct{}
 }
 
 // WithConfig changes the config before the service is built. dir is the
@@ -78,6 +79,9 @@ func New(t testing.TB, opts ...Option) *Harness {
 		Kubernetes: fake.NewClientset(s.kubeObjects...),
 		ClickHouse: ch,
 		Dir:        t.TempDir(),
+	}
+	if s.kubeGate != nil {
+		gateKubeLists(h.Kubernetes, s.kubeGate)
 	}
 
 	proxy, err := startProxy(strings.TrimPrefix(ch.URL, "https://"))
@@ -127,7 +131,19 @@ func New(t testing.TB, opts ...Option) *Harness {
 			t.Error("service did not stop within 30s")
 		}
 	})
+	if s.kubeGate == nil {
+		h.AwaitReady(t)
+	}
 	return h
+}
+
+// AwaitReady waits until /readyz reports ready.
+func (h *Harness) AwaitReady(t testing.TB) {
+	t.Helper()
+	h.Await(t, func() (bool, string) {
+		code, body := h.AdminGet(t, "/readyz")
+		return code == http.StatusOK, fmt.Sprintf("/readyz = %d %s", code, body)
+	})
 }
 
 // AdminGet performs a GET against the admin port and returns status and body.

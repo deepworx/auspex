@@ -1,0 +1,86 @@
+# Auspex config file, rendered over the defaults built into the binary.
+# Any key the binary accepts can be set here. The chart injects the paths it
+# mounts (ClickHouse credentials and CA) and the listen addresses of the
+# Service ports, overriding the same keys set here.
+config:
+  # Name of this Kubernetes cluster, written to every row. Required.
+  cluster: ""
+  clickhouse:
+    # HTTPS endpoint of the ClickHouse HTTP interface. Required.
+    url: ""
+    # database: auspex
+
+clickhouse:
+  # Name of an existing Secret holding the ClickHouse credentials. Required.
+  # The chart never renders credentials itself.
+  existingSecret: ""
+  usernameKey: username
+  passwordKey: password
+  # Optional CA bundle for the ClickHouse endpoint; the system roots are used
+  # otherwise. Set at most one of existingSecret and existingConfigMap.
+  ca:
+    existingSecret: ""
+    existingConfigMap: ""
+    key: ca.crt
+
+image:
+  # Placeholder until the image registry is decided; override per install.
+  repository: registry.example.com/auspex
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Replica count when autoscaling is disabled.
+replicaCount: 2
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+service:
+  type: ClusterIP
+  # ALS (Envoy access log service) gRPC port.
+  grpcPort: 8080
+  # Admin port for /metrics, /healthz and /readyz.
+  adminPort: 8081
+
+# Size the memory limit at about 2 KiB x queue size + 256 MiB.
+# GOMEMLIMIT is set to 90% of the memory limit.
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+
+# Delay before SIGTERM so Envoy stops sending to a terminating pod.
+preStopSleepSeconds: 5
+terminationGracePeriodSeconds: 30
+
+serviceAccount:
+  create: true
+  # Defaults to the fullname when create is true, "default" otherwise.
+  name: ""
+  annotations: {}
+
+rbac:
+  # Read-only ClusterRole for Kubernetes Enrichment.
+  create: true
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""

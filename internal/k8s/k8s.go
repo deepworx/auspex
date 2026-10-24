@@ -1,0 +1,229 @@
+// Package k8s implements Kubernetes Enrichment: it resolves the Downstream,
+// Upstream and Gateway Workload of every row from informer caches of Pods,
+// Nodes and Namespaces. Lookups are in-memory and never block.
+package k8s
+
+import (
+	"context"
+	"net/netip"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/cache"
+
+	"github.com/deepworx/auspex/internal/enrich"
+	"github.com/deepworx/auspex/internal/row"
+)
+
+const ipIndex = "ip"
+
+// Workload is the outcome of resolving one address.
+type Workload struct {
+	Kind      string
+	Namespace string
+	Pod       string
+	Node      string
+}
+
+// Enricher resolves workloads from informer caches.
+type Enricher struct {
+	podCIDRs    []netip.Prefix
+	factory     informers.SharedInformerFactory
+	pods        cache.SharedIndexInformer
+	nodes       cache.SharedIndexInformer
+	namespaces  cache.SharedIndexInformer
+	resolutions *prometheus.CounterVec
+}
+
+// New prepares the informers and registers the metrics. The informers start
+// with Start. An address inside one of podCIDRs that matches no pod or node
+// resolves to `unresolved`.
+func New(client kubernetes.Interface, podCIDRs []netip.Prefix, reg prometheus.Registerer) *Enricher {
+	factory := informers.NewSharedInformerFactory(client, 0)
+	e := &Enricher{
+		podCIDRs:    podCIDRs,
+		factory:     factory,
+		pods:        factory.Core().V1().Pods().Informer(),
+		nodes:       factory.Core().V1().Nodes().Informer(),
+		namespaces:  factory.Core().V1().Namespaces().Informer(),
+		resolutions: newResolutions(),
+	}
+	mustSetup(e.pods, trimPod, podIPs)
+	mustSetup(e.nodes, trimNode, nodeAddresses)
+	mustSetup(e.namespaces, trimNamespace, nil)
+	e.register(reg)
+	return e
+}
+
+// mustSetup panics only on programming errors: both calls fail solely once
+// the informer has started.
+func mustSetup(informer cache.SharedIndexInformer, transform cache.TransformFunc, index cache.IndexFunc) {
+	if err := informer.SetTransform(transform); err != nil {
+		panic(err)
+	}
+	if index == nil {
+		return
+	}
+	if err := informer.AddIndexers(cache.Indexers{ipIndex: index}); err != nil {
+		panic(err)
+	}
+}
+
+// Start runs the informers until ctx is done.
+func (e *Enricher) Start(ctx context.Context) {
+	e.factory.Start(ctx.Done())
+}
+
+// Shutdown waits for the informers to stop after Start's ctx is done.
+func (e *Enricher) Shutdown() { e.factory.Shutdown() }
+
+// Synced reports whether every informer has completed its initial list.
+func (e *Enricher) Synced() bool {
+	return e.pods.HasSynced() && e.nodes.HasSynced() && e.namespaces.HasSynced()
+}
+
+// Resolve looks up the workload at addr. start is the entry's start time.
+func (e *Enricher) Resolve(addr netip.Addr, _ time.Time) Workload {
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsUnspecified() {
+		return Workload{Kind: row.KindNone}
+	}
+	if n, ok := e.nodeAt(addr); ok {
+		return Workload{Kind: row.KindNode, Node: n.Name}
+	}
+	if p, ok := e.podAt(addr); ok {
+		return Workload{Kind: row.KindPod, Namespace: p.Namespace, Pod: p.Name, Node: p.Spec.NodeName}
+	}
+	for _, prefix := range e.podCIDRs {
+		if prefix.Contains(addr) {
+			return Workload{Kind: row.KindUnresolved}
+		}
+	}
+	return Workload{Kind: row.KindExternal}
+}
+
+// nodeAt is checked before pods: a host-network pod shares its node's
+// address, and the caller is then the node.
+func (e *Enricher) nodeAt(addr netip.Addr) (*corev1.Node, bool) {
+	objs, _ := e.nodes.GetIndexer().ByIndex(ipIndex, addr.String())
+	if len(objs) == 0 {
+		return nil, false
+	}
+	return objs[0].(*corev1.Node), true
+}
+
+func (e *Enricher) podAt(addr netip.Addr) (*corev1.Pod, bool) {
+	objs, _ := e.pods.GetIndexer().ByIndex(ipIndex, addr.String())
+	var found *corev1.Pod
+	for _, obj := range objs {
+		p := obj.(*corev1.Pod)
+		if found == nil || (found.DeletionTimestamp != nil && p.DeletionTimestamp == nil) {
+			found = p
+		}
+	}
+	return found, found != nil
+}
+
+func podIPs(obj any) ([]string, error) {
+	p := obj.(*corev1.Pod)
+	keys := make([]string, 0, len(p.Status.PodIPs))
+	for _, ip := range p.Status.PodIPs {
+		keys = appendIPKey(keys, ip.IP)
+	}
+	return keys, nil
+}
+
+func nodeAddresses(obj any) ([]string, error) {
+	n := obj.(*corev1.Node)
+	keys := make([]string, 0, len(n.Status.Addresses))
+	for _, a := range n.Status.Addresses {
+		keys = appendIPKey(keys, a.Address)
+	}
+	return keys, nil
+}
+
+// appendIPKey skips non-IP values such as Hostname addresses.
+func appendIPKey(keys []string, ip string) []string {
+	if a, err := netip.ParseAddr(ip); err == nil {
+		keys = append(keys, a.Unmap().String())
+	}
+	return keys
+}
+
+// ForStream resolves the Gateway Workload once per stream from its peer IP.
+// A peer that is neither a pod nor a node (e.g. a standalone Envoy) falls
+// back to the identifier's node.id as the pod name.
+func (e *Enricher) ForStream(st enrich.Stream) enrich.StreamEnricher {
+	gateway := e.Resolve(st.Peer, time.Time{})
+	if gateway.Kind != row.KindPod && gateway.Kind != row.KindNode && st.NodeID != "" {
+		gateway = Workload{Kind: row.KindPod, Pod: st.NodeID}
+	}
+	return streamEnricher{e: e, gateway: gateway}
+}
+
+type streamEnricher struct {
+	e       *Enricher
+	gateway Workload
+}
+
+// Enrich resolves the Downstream Workload by the Peer Address, never the
+// header-derived Client Address, so a spoofed X-Forwarded-For can't
+// impersonate a workload.
+func (s streamEnricher) Enrich(r *row.Row) {
+	d := s.e.Resolve(r.PeerAddress, r.Timestamp)
+	u := s.e.Resolve(r.UpstreamAddress, r.Timestamp)
+	g := s.gateway
+	r.DownstreamKind, r.DownstreamNamespace, r.DownstreamPod, r.DownstreamNode = d.Kind, d.Namespace, d.Pod, d.Node
+	r.UpstreamKind, r.UpstreamNamespace, r.UpstreamPod, r.UpstreamNode = u.Kind, u.Namespace, u.Pod, u.Node
+	r.GatewayKind, r.GatewayNamespace, r.GatewayPod, r.GatewayNode = g.Kind, g.Namespace, g.Pod, g.Node
+	s.e.resolutions.WithLabelValues(RoleDownstream, d.Kind).Inc()
+	s.e.resolutions.WithLabelValues(RoleUpstream, u.Kind).Inc()
+	s.e.resolutions.WithLabelValues(RoleGateway, g.Kind).Inc()
+}
+
+// trimPod keeps only what resolution needs, bounding cache memory.
+func trimPod(obj any) (any, error) {
+	p, ok := obj.(*corev1.Pod)
+	if !ok {
+		return obj, nil
+	}
+	return &corev1.Pod{
+		ObjectMeta: trimMeta(p.ObjectMeta),
+		Spec:       corev1.PodSpec{NodeName: p.Spec.NodeName},
+		Status:     corev1.PodStatus{PodIPs: p.Status.PodIPs},
+	}, nil
+}
+
+func trimNode(obj any) (any, error) {
+	n, ok := obj.(*corev1.Node)
+	if !ok {
+		return obj, nil
+	}
+	return &corev1.Node{
+		ObjectMeta: trimMeta(n.ObjectMeta),
+		Status:     corev1.NodeStatus{Addresses: n.Status.Addresses},
+	}, nil
+}
+
+func trimNamespace(obj any) (any, error) {
+	ns, ok := obj.(*corev1.Namespace)
+	if !ok {
+		return obj, nil
+	}
+	return &corev1.Namespace{ObjectMeta: trimMeta(ns.ObjectMeta)}, nil
+}
+
+func trimMeta(m metav1.ObjectMeta) metav1.ObjectMeta {
+	return metav1.ObjectMeta{
+		Name:              m.Name,
+		Namespace:         m.Namespace,
+		UID:               m.UID,
+		ResourceVersion:   m.ResourceVersion,
+		OwnerReferences:   m.OwnerReferences,
+		DeletionTimestamp: m.DeletionTimestamp,
+	}
+}

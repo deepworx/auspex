@@ -17,21 +17,21 @@ import (
 // with the fake clock.
 const noInterval = 24 * time.Hour
 
-// entry starts now: rows older than the 14-day TTL vanish once their parts
+// batchEntry starts now: rows older than the 14-day TTL vanish once their parts
 // merge, and batch tests write several parts.
-func entry(path string) *datav3.HTTPAccessLogEntry {
+func batchEntry(path string) *datav3.HTTPAccessLogEntry {
 	return &datav3.HTTPAccessLogEntry{
 		CommonProperties: &datav3.AccessLogCommon{StartTime: timestamppb.Now()},
 		Request:          &datav3.HTTPRequestProperties{Path: path},
 	}
 }
 
-// entries are distinct, so ReplicatedMergeTree's block deduplication never
+// batchEntries are distinct, so ReplicatedMergeTree's block deduplication never
 // discards one of two equal batches.
-func entries(n int, path string) []*datav3.HTTPAccessLogEntry {
+func batchEntries(n int, path string) []*datav3.HTTPAccessLogEntry {
 	out := make([]*datav3.HTTPAccessLogEntry, n)
 	for i := range out {
-		out[i] = entry(fmt.Sprintf("%s?i=%d", path, i))
+		out[i] = batchEntry(fmt.Sprintf("%s?i=%d", path, i))
 	}
 	return out
 }
@@ -47,7 +47,7 @@ func TestBatchFlushesOnRowLimit(t *testing.T) {
 	}))
 	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
 
-	stream.SendHTTP(t, entries(7, "/")...)
+	stream.SendHTTP(t, batchEntries(7, "/")...)
 
 	h.AwaitMetric(t, 7, "auspex_entries_received_total")
 	h.AwaitCount(t, 6, countRows, h.Cluster)
@@ -63,7 +63,7 @@ func TestBatchFlushesOnInterval(t *testing.T) {
 	}))
 	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
 
-	stream.SendHTTP(t, entries(2, "/")...)
+	stream.SendHTTP(t, batchEntries(2, "/")...)
 	h.AwaitMetric(t, 2, "auspex_entries_received_total")
 	h.AwaitMetric(t, 0, "auspex_queue_depth")
 	h.Clock.Step(h.Config.Pipeline.FlushInterval)
@@ -87,7 +87,7 @@ func TestFullQueueDropsNewestWithoutBlockingStream(t *testing.T) {
 	h.PauseClickHouse()
 	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
 
-	for _, e := range entries(sent, "/") {
+	for _, e := range batchEntries(sent, "/") {
 		stream.SendHTTP(t, e)
 	}
 	closed := make(chan error, 1)
@@ -130,11 +130,28 @@ func TestBatchFlushesOnByteLimit(t *testing.T) {
 	}))
 	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
 
-	stream.SendHTTP(t, entries(5, "/"+strings.Repeat("x", 3000))...)
+	stream.SendHTTP(t, batchEntries(5, "/"+strings.Repeat("x", 3000))...)
 
 	h.AwaitMetric(t, 5, "auspex_entries_received_total")
 	h.AwaitCount(t, 4, countRows, h.Cluster)
 	h.AwaitMetric(t, 2, "auspex_flushes_total", "trigger", "bytes")
 	h.AwaitMetric(t, 1, "auspex_entries_in_flight")
+	h.AssertAccounting(t)
+}
+
+func TestInvalidEntriesCountAsReceivedAndDropped(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
+	invalid := batchEntry("/invalid")
+	invalid.CommonProperties.DownstreamRemoteAddress = harness.SocketAddress("not-an-ip", 1)
+
+	stream.SendHTTP(t, append(batchEntries(2, "/valid"), invalid)...)
+
+	h.AwaitCount(t, 2, countRows, h.Cluster)
+	h.AwaitMetric(t, 0, "auspex_entries_in_flight")
+	m := h.Scrape(t)
+	assertEqual(t, "received", m.Value("auspex_entries_received_total"), 3)
+	assertEqual(t, "invalid drops", m.Value("auspex_entries_dropped_total", "reason", "invalid"), 1)
 	h.AssertAccounting(t)
 }

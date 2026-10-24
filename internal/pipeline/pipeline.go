@@ -13,6 +13,7 @@ import (
 	"k8s.io/utils/clock"
 
 	"github.com/deepworx/auspex/internal/config"
+	"github.com/deepworx/auspex/internal/metrics"
 	"github.com/deepworx/auspex/internal/row"
 )
 
@@ -29,12 +30,6 @@ const (
 	TriggerShutdown = "shutdown"
 )
 
-// Drop reasons (label reason of auspex_entries_dropped_total).
-const (
-	ReasonQueueFull       = "queue_full"
-	ReasonSinkUnavailable = "sink_unavailable"
-)
-
 // Pipeline is a bounded queue drained by a pool of inserters.
 type Pipeline struct {
 	cfg     config.Pipeline
@@ -42,17 +37,20 @@ type Pipeline struct {
 	writer  Writer
 	logger  *slog.Logger
 	queue   chan *row.Row
+	dropped *metrics.Dropped
 	metrics *pipelineMetrics
 }
 
 // New returns a pipeline writing to writer and registers its metrics.
-func New(cfg config.Pipeline, clk clock.WithTicker, writer Writer, logger *slog.Logger, reg prometheus.Registerer) *Pipeline {
+// Entries it loses are counted in dropped.
+func New(cfg config.Pipeline, clk clock.WithTicker, writer Writer, dropped *metrics.Dropped, logger *slog.Logger, reg prometheus.Registerer) *Pipeline {
 	p := &Pipeline{
-		cfg:    cfg,
-		clock:  clk,
-		writer: writer,
-		logger: logger,
-		queue:  make(chan *row.Row, cfg.QueueSize),
+		cfg:     cfg,
+		clock:   clk,
+		writer:  writer,
+		logger:  logger,
+		queue:   make(chan *row.Row, cfg.QueueSize),
+		dropped: dropped,
 	}
 	p.metrics = newMetrics(reg, cfg.QueueSize, func() int { return len(p.queue) })
 	return p
@@ -60,13 +58,12 @@ func New(cfg config.Pipeline, clk clock.WithTicker, writer Writer, logger *slog.
 
 // Enqueue adds a row, dropping it when the queue is full.
 func (p *Pipeline) Enqueue(r *row.Row) {
-	p.metrics.received.Inc()
 	p.metrics.inFlight.Inc()
 	select {
 	case p.queue <- r:
 	default:
 		p.metrics.inFlight.Dec()
-		p.metrics.dropped.WithLabelValues(ReasonQueueFull).Inc()
+		p.dropped.Add(metrics.DropQueueFull, 1)
 	}
 }
 
@@ -132,7 +129,7 @@ func (p *Pipeline) flush(ctx context.Context, b *batch, trigger string) {
 	p.metrics.batchRows.Observe(float64(n))
 	if err := p.writer.Write(ctx, b.rows); err != nil {
 		p.logger.Warn("dropping batch", "rows", n, "error", err)
-		p.metrics.dropped.WithLabelValues(ReasonSinkUnavailable).Add(float64(n))
+		p.dropped.Add(metrics.DropSinkUnavailable, n)
 	} else {
 		p.metrics.inserted.Add(float64(n))
 	}

@@ -96,6 +96,29 @@ clickhouse:
 			wantErr: "passwort",
 		},
 		{
+			name: "ALS TLS cert without key",
+			config: `
+cluster: test
+clickhouse:
+  url: https://clickhouse.example:8443
+als:
+  tls:
+    cert_file: /tls/tls.crt
+`,
+			wantErr: "als.tls.cert_file and als.tls.key_file must be set together",
+		},
+		{
+			name: "invalid pod CIDR",
+			config: `
+cluster: test
+clickhouse:
+  url: https://clickhouse.example:8443
+kubernetes:
+  pod_cidrs: [10.244.0.0/16, 10.244.0.0]
+`,
+			wantErr: `kubernetes.pod_cidrs: invalid CIDR "10.244.0.0"`,
+		},
+		{
 			name: "no inserters",
 			config: `
 cluster: test

@@ -107,7 +107,7 @@ func TestHTTPEntryWithoutOptionalFieldsUsesTypeDefaults(t *testing.T) {
 		SELECT count() FROM auspex.access_logs
 		WHERE cluster = ? AND client_address = '::' AND upstream_address = '::' AND upstream_port = 0
 		  AND method = '' AND response_code = 0
-		  AND downstream_kind = 'none' AND upstream_kind = 'none' AND gateway_kind = 'none'`, h.Cluster)
+		  AND downstream_kind = 'none' AND upstream_kind = 'none'`, h.Cluster)
 }
 
 func assertEqual[T comparable](t *testing.T, field string, got, want T) {
