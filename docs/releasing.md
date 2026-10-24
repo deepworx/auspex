@@ -4,10 +4,30 @@ Releases are cut by [Release Please](https://github.com/googleapis/release-pleas
 
 1. Every push to `main` updates an open release PR. It proposes the next version from the conventional commits since the last release (`feat` bumps the minor version, `fix` the patch version, while below 1.0.0 a breaking change bumps the minor version), adds an entry to `CHANGELOG.md` and sets `version` and `appVersion` in `charts/auspex/Chart.yaml` to that version.
 2. Merging the release PR tags `vX.Y.Z` and creates the GitHub release. The same workflow run then publishes:
-   - the image `ghcr.io/deepworx/auspex:X.Y.Z` (linux/amd64 and linux/arm64, with provenance and SBOM),
-   - the chart `oci://ghcr.io/deepworx/charts/auspex`, version `X.Y.Z`, whose default image is the image above.
+   - the image `ghcr.io/deepworx/auspex:X.Y.Z` (linux/amd64 and linux/arm64), signed, with signed provenance and SBOMs (see [Signing](#signing)),
+   - the chart `oci://ghcr.io/deepworx/charts/auspex`, version `X.Y.Z`, signed, with signed provenance, whose default image is the image above,
+   - the SBOMs as assets of the GitHub release.
 
 The tag is pushed with `GITHUB_TOKEN`, which does not trigger other workflows, so publishing has to happen in that same run. A failed publish job can be re-run from the Actions tab.
+
+## Signing
+
+The publish jobs sign with [cosign](https://docs.sigstore.dev/cosign/) keyless: each job exchanges its GitHub OIDC token for a short-lived Fulcio certificate and records the signature in the public Rekor log. There are no keys to manage. The certificate names the workflow file and the ref the run was triggered on:
+
+- identity: `https://github.com/deepworx/auspex/.github/workflows/release-please.yml@refs/heads/main`
+- issuer: `https://token.actions.githubusercontent.com`
+
+Renaming the workflow file or releasing from another branch changes the identity, and the verify commands in the [README](../README.md#verifying-releases) stop matching. `internal/release` tests that the workflow and both documents agree. Rekor is public, so every release publishes the repository name and the workflow path.
+
+All signing and verification addresses artifacts by digest, never by tag. In order:
+
+1. **image** builds and pushes the multi-platform image, keeping BuildKit's own (unsigned) SBOM and provenance in the index. It then signs the index digest, attests SLSA v1 provenance (`slsaprovenance1`) to it, generates an SPDX and a CycloneDX SBOM per platform image with syft, and attests each to its platform digest (`spdxjson`, `cyclonedx`). Last, it runs `cosign verify` and `cosign verify-attestation` against the identity above for every signature and attestation it created; any mismatch fails the job.
+2. **chart** starts only after **image** has succeeded, so a published chart never points at an unsigned image. It pushes the chart, takes the OCI digest from `helm push`, signs it, attests provenance and verifies both the same way. The chart is pushed before it can be signed: if signing fails, that chart version is published unsigned and the job fails.
+3. **sboms** extracts the SBOMs from the verified attestations and uploads them to the GitHub release as `auspex-<version>-linux-<arch>.{spdx,cdx}.json`. It is the only publish job with `contents: write`.
+
+The provenance predicate is written by `.github/scripts/slsa-provenance.sh`: the builder id is the signing identity, the source is the release tag and its commit, and the invocation id links to the workflow run. The image index is signed but its platform manifests are not: tags and the chart's default image resolve to the index, which is what admission policies check.
+
+Re-running a publish job signs and attests again. That is harmless: verification accepts any valid signature or attestation from the identity.
 
 ## Minimum schema version
 
