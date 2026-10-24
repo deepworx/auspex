@@ -97,15 +97,15 @@ func chartAppVersion(t *testing.T) string {
 
 var (
 	internalNames = regexp.MustCompile(`(?i)deep\s*worx`)
-	// publishedImage is the default image.repository, the one internal name
-	// the chart may carry.
-	publishedImage = regexp.MustCompile(`ghcr\.io/deepworx/auspex([^A-Za-z0-9_./-]|$)`)
+	// publishedRefs are the published image and chart references, the only
+	// internal names the chart may carry.
+	publishedRefs = regexp.MustCompile(`ghcr\.io/deepworx/(?:charts/)?auspex([^A-Za-z0-9_./-]|$)`)
 )
 
 // internalName returns the first internal name in data outside the
-// published image reference, or "" if there is none.
+// published references, or "" if there is none.
 func internalName(data []byte) string {
-	rest := publishedImage.ReplaceAll(data, []byte("$1"))
+	rest := publishedRefs.ReplaceAll(data, []byte("$1"))
 	return string(internalNames.Find(rest))
 }
 
@@ -117,7 +117,9 @@ func TestInternalNameCheckExemptsOnlyThePublishedImage(t *testing.T) {
 		{"repository: ghcr.io/deepworx/auspex\n", ""},
 		{`image: "ghcr.io/deepworx/auspex:1.2.3"`, ""},
 		{"repository: ghcr.io/deepworx/auspex-debug", "deepworx"},
-		{"oci://ghcr.io/deepworx/charts/auspex", "deepworx"},
+		{"oci://ghcr.io/deepworx/charts/auspex --version 1.2.3", ""},
+		{"oci://ghcr.io/deepworx/charts/other", "deepworx"},
+		{"oci://ghcr.io/deepworx/charts/auspex-debug", "deepworx"},
 		{"repository: ghcr.io/DeepWorx/auspex", "DeepWorx"},
 		{"ghcr.io/deepworx/auspex and Deep Worx GmbH", "Deep Worx"},
 	} {

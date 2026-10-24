@@ -13,11 +13,10 @@ kubectl create secret generic auspex-clickhouse \
   --from-file=password=./clickhouse-password
 ```
 
-Then install a released version of the chart from its OCI registry. The
-repository README names the registry; `<chart-reference>` below stands for it:
+Then install a released version of the chart from its OCI registry:
 
 ```sh
-helm install auspex oci://<chart-reference> --version <version> \
+helm install auspex oci://ghcr.io/deepworx/charts/auspex --version <version> \
   --set config.cluster=my-cluster \
   --set config.clickhouse.url=https://clickhouse.example.com:8443 \
   --set clickhouse.existingSecret=auspex-clickhouse
