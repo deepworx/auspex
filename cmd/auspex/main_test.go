@@ -25,6 +25,7 @@ func validate(t *testing.T, content string) (int, string) {
 }
 
 func TestValidateAcceptsValidConfig(t *testing.T) {
+	t.Parallel()
 	code, stderr := validate(t, `
 cluster: test
 clickhouse:
@@ -36,6 +37,7 @@ clickhouse:
 }
 
 func TestValidateRejectsInvalidConfig(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		config  string

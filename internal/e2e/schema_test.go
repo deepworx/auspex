@@ -7,6 +7,7 @@ import (
 )
 
 func TestSchemaAppliesToFreshReplicatedDatabase(t *testing.T) {
+	t.Parallel()
 	ch := harness.SharedClickHouse(t)
 	db := ch.CreateDatabase(t)
 

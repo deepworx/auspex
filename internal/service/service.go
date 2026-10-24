@@ -12,13 +12,19 @@ import (
 	"sync/atomic"
 	"time"
 
+	alsv3 "github.com/envoyproxy/go-control-plane/envoy/service/accesslog/v3"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/clock"
 
 	"github.com/deepworx/auspex/internal/admin"
 	"github.com/deepworx/auspex/internal/config"
+	"github.com/deepworx/auspex/internal/enrich"
+	"github.com/deepworx/auspex/internal/ingest"
 	"github.com/deepworx/auspex/internal/metrics"
+	"github.com/deepworx/auspex/internal/pipeline"
+	"github.com/deepworx/auspex/internal/sink"
 )
 
 // Options carries the dependencies that tests replace. Zero values select
@@ -47,6 +53,12 @@ type Service struct {
 	cfg  config.Config
 	opts Options
 
+	sink     *sink.ClickHouse
+	pipeline *pipeline.Pipeline
+
+	alsListener net.Listener
+	alsServer   *grpc.Server
+
 	adminListener net.Listener
 	adminServer   *http.Server
 
@@ -61,9 +73,24 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 
 	registry := metrics.NewRegistry()
 
+	var err error
+	s.sink, err = sink.Open(cfg.ClickHouse)
+	if err != nil {
+		return nil, err
+	}
+	s.pipeline = pipeline.New(pipeline.DefaultSettings, opts.Clock, s.sink, opts.Logger)
+
+	var enrichers []enrich.Enricher
+	s.alsServer = grpc.NewServer()
+	alsv3.RegisterAccessLogServiceServer(s.alsServer, ingest.New(cfg.Cluster, s.pipeline, enrichers, opts.Logger))
+
+	s.alsListener, err = net.Listen("tcp", cfg.ALS.ListenAddress)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("listen ALS: %w", err), s.sink.Close())
+	}
 	adminListener, err := net.Listen("tcp", cfg.Admin.ListenAddress)
 	if err != nil {
-		return nil, fmt.Errorf("listen admin: %w", err)
+		return nil, errors.Join(fmt.Errorf("listen admin: %w", err), s.alsListener.Close(), s.sink.Close())
 	}
 	s.adminListener = adminListener
 	s.adminServer = &http.Server{
@@ -73,14 +100,29 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	return s, nil
 }
 
+// ALSAddr is the bound address of the ALS gRPC listener.
+func (s *Service) ALSAddr() net.Addr { return s.alsListener.Addr() }
+
 // AdminAddr is the bound address of the admin listener.
 func (s *Service) AdminAddr() net.Addr { return s.adminListener.Addr() }
 
 func (s *Service) notShuttingDown() bool { return !s.shuttingDown.Load() }
 
-// Run serves until ctx is cancelled, then shuts down.
+// Run serves until ctx is cancelled, then shuts down: readiness turns
+// false, streams and listeners close, and the pipeline flushes what it holds.
 func (s *Service) Run(ctx context.Context) error {
+	defer s.sink.Close()
 	g, ctx := errgroup.WithContext(ctx)
+	pipelineCtx, stopPipeline := context.WithCancel(context.WithoutCancel(ctx))
+	pipelineDone := make(chan error, 1)
+	go func() { pipelineDone <- s.pipeline.Run(pipelineCtx) }()
+
+	g.Go(func() error {
+		if err := s.alsServer.Serve(s.alsListener); err != nil {
+			return fmt.Errorf("ALS server: %w", err)
+		}
+		return nil
+	})
 	g.Go(func() error {
 		if err := s.adminServer.Serve(s.adminListener); !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("admin server: %w", err)
@@ -90,9 +132,27 @@ func (s *Service) Run(ctx context.Context) error {
 	g.Go(func() error {
 		<-ctx.Done()
 		s.shuttingDown.Store(true)
+		stopGRPC(s.alsServer, 5*time.Second)
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		return s.adminServer.Shutdown(shutdownCtx)
 	})
-	return g.Wait()
+	err := g.Wait()
+	stopPipeline()
+	return errors.Join(err, <-pipelineDone)
+}
+
+// stopGRPC stops gracefully, then forcibly once timeout elapses, since ALS
+// streams never end on their own.
+func stopGRPC(server *grpc.Server, timeout time.Duration) {
+	stopped := make(chan struct{})
+	go func() {
+		server.GracefulStop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(timeout):
+		server.Stop()
+	}
 }

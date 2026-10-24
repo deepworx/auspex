@@ -8,6 +8,7 @@ import (
 )
 
 func TestAdminEndpointsRespond(t *testing.T) {
+	t.Parallel()
 	h := harness.New(t)
 
 	for _, path := range []string{"/healthz", "/readyz"} {
