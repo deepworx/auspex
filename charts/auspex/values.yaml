@@ -86,6 +86,63 @@ networkPolicy:
     # NetworkPolicyPeers allowed to reach the admin port; empty allows all.
     from: []
 
+metrics:
+  # PodMonitor (prometheus-operator CRD) scraping the admin port.
+  podMonitor:
+    enabled: false
+    # Extra labels, e.g. to match the Prometheus podMonitorSelector.
+    labels: {}
+    # Default to the Prometheus scrape settings.
+    interval: ""
+    scrapeTimeout: ""
+  # prometheus.io/scrape, /port and /path pod annotations for scrapers that
+  # discover targets by annotation.
+  scrapeAnnotations:
+    enabled: false
+  # PrometheusRule (prometheus-operator CRD) with alerts on Auspex's own
+  # metrics. Alerts evaluate per scraped series, so thresholds apply per pod
+  # and alerts carry whatever target labels the scraper attaches.
+  prometheusRule:
+    enabled: false
+    # Extra labels, e.g. to match the Prometheus ruleSelector.
+    labels: {}
+    # Labels added to every alert.
+    alertLabels: {}
+    rules:
+      # Entries dropped for a reason other than sink_rejected.
+      entriesDropped:
+        enabled: true
+        perSecond: 1
+        for: 10m
+        severity: warning
+      # The warehouse rejected a batch (schema mismatch, type error). Every
+      # such drop alerts.
+      sinkRejected:
+        enabled: true
+        severity: critical
+      # Entries arrive but nothing was inserted for this long.
+      noRecentInsert:
+        enabled: true
+        seconds: 300
+        severity: critical
+      # Queue fill ratio (0-1).
+      queueNearlyFull:
+        enabled: true
+        ratio: 0.8
+        for: 5m
+        severity: warning
+      kubernetesInformerNotSynced:
+        enabled: true
+        for: 10m
+        severity: warning
+      # A configured MMDB is not loaded or older than maxAgeDays. Renders only
+      # when Geo/ASN data is configured (geoip.updater or geoip.volume).
+      geoipDatabaseStale:
+        enabled: true
+        maxAgeDays: 14
+        for: 30m
+        severity: warning
+
 image:
   # Placeholder until the image registry is decided; override per install.
   repository: registry.example.com/auspex

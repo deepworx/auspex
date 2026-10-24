@@ -1,0 +1,93 @@
+{{- $rule := .Values.metrics.prometheusRule }}
+{{- if $rule.enabled }}
+{{- $alerts := $rule.rules }}
+{{- $geoipDatabases := list }}
+{{- if include "auspex.geoipVolume" . }}
+{{- if .Values.geoip.cityFile }}{{ $geoipDatabases = append $geoipDatabases "city" }}{{ end }}
+{{- if .Values.geoip.asnFile }}{{ $geoipDatabases = append $geoipDatabases "asn" }}{{ end }}
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "auspex.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "auspex.labels" . | nindent 4 }}
+    {{- with $rule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: auspex
+      rules:
+        {{- with $alerts.entriesDropped }}
+        {{- if .enabled }}
+        - alert: AuspexEntriesDropped
+          expr: rate(auspex_entries_dropped_total{reason!="sink_rejected"}[5m]) > {{ .perSecond }}
+          for: {{ .for }}
+          labels:
+            {{- include "auspex.alertLabels" (list $rule .severity) | nindent 12 }}
+          annotations:
+            summary: Auspex is dropping Access Log Entries.
+            description: {{ `Auspex drops {{ $value | humanize }} entries/s with reason {{ $labels.reason }}.` | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with $alerts.sinkRejected }}
+        {{- if .enabled }}
+        - alert: AuspexSinkRejected
+          expr: increase(auspex_entries_dropped_total{reason="sink_rejected"}[5m]) > 0
+          labels:
+            {{- include "auspex.alertLabels" (list $rule .severity) | nindent 12 }}
+          annotations:
+            summary: ClickHouse rejects Auspex batches.
+            description: {{ `ClickHouse rejected {{ $value | humanize }} entries in 5 minutes. A non-retryable error such as a schema mismatch; check the Auspex logs and the schema version.` | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with $alerts.noRecentInsert }}
+        {{- if .enabled }}
+        - alert: AuspexNoRecentInsert
+          expr: time() - auspex_last_insert_success_timestamp_seconds > {{ .seconds }} and rate(auspex_entries_received_total[5m]) > 0
+          labels:
+            {{- include "auspex.alertLabels" (list $rule .severity) | nindent 12 }}
+          annotations:
+            summary: Auspex receives entries but inserts nothing.
+            description: {{ printf "Auspex has received entries but has not inserted into ClickHouse for more than %v seconds." .seconds | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with $alerts.queueNearlyFull }}
+        {{- if .enabled }}
+        - alert: AuspexQueueNearlyFull
+          expr: auspex_queue_depth / auspex_queue_capacity > {{ .ratio }}
+          for: {{ .for }}
+          labels:
+            {{- include "auspex.alertLabels" (list $rule .severity) | nindent 12 }}
+          annotations:
+            summary: The Auspex queue is nearly full.
+            description: {{ `The Auspex queue is {{ $value | humanizePercentage }} full; entries are dropped as queue_full once it is full.` | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with $alerts.kubernetesInformerNotSynced }}
+        {{- if .enabled }}
+        - alert: AuspexKubernetesInformerNotSynced
+          expr: auspex_kubernetes_informer_synced == 0
+          for: {{ .for }}
+          labels:
+            {{- include "auspex.alertLabels" (list $rule .severity) | nindent 12 }}
+          annotations:
+            summary: An Auspex Kubernetes informer has not synced.
+            description: {{ `The {{ $labels.resource }} informer has not synced, so the pod stays unready.` | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with $alerts.geoipDatabaseStale }}
+        {{- if and .enabled $geoipDatabases }}
+        - alert: AuspexGeoIPDatabaseStale
+          expr: time() - auspex_geoip_database_build_timestamp_seconds{database=~"{{ join "|" $geoipDatabases }}"} > {{ mul .maxAgeDays 86400 }}
+          for: {{ .for }}
+          labels:
+            {{- include "auspex.alertLabels" (list $rule .severity) | nindent 12 }}
+          annotations:
+            summary: An Auspex MMDB is missing or stale.
+            description: {{ printf "The %s MMDB is not loaded or was built more than %v days ago." "{{ $labels.database }}" .maxAgeDays | quote }}
+        {{- end }}
+        {{- end }}
+{{- end }}

@@ -112,6 +112,16 @@ auspex.geoipConfig is the injected geoip config section.
 {{- end }}
 
 {{/*
+auspex.alertLabels renders the labels of one alert: the shared alertLabels
+plus its severity. Takes (list prometheusRuleValues severity).
+*/}}
+{{- define "auspex.alertLabels" -}}
+{{- $labels := deepCopy ((index . 0).alertLabels | default dict) }}
+{{- $_ := set $labels "severity" (index . 1) }}
+{{- toYaml $labels }}
+{{- end }}
+
+{{/*
 auspex.memoryBytes converts a Kubernetes memory quantity to bytes.
 */}}
 {{- define "auspex.memoryBytes" -}}

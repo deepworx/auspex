@@ -25,6 +25,11 @@ spec:
     metadata:
       annotations:
         checksum/config: {{ include "auspex.config" . | sha256sum }}
+        {{- if .Values.metrics.scrapeAnnotations.enabled }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.service.adminPort | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

@@ -139,6 +139,33 @@ networkPolicy:
             app.kubernetes.io/component: proxy
 ```
 
+## Monitoring
+
+Auspex serves its metrics on the `admin` port at `/metrics`. All options are
+off by default:
+
+- `metrics.podMonitor.enabled` renders a prometheus-operator `PodMonitor` for
+  that port. `labels`, `interval` and `scrapeTimeout` are optional.
+- `metrics.scrapeAnnotations.enabled` adds `prometheus.io/scrape`, `/port` and
+  `/path` annotations to the pod, for scrapers that discover by annotation.
+- `metrics.prometheusRule.enabled` renders a `PrometheusRule` with the alerts
+  below. `labels` go on the `PrometheusRule` object (e.g. to match a
+  `ruleSelector`) and `alertLabels` on every alert.
+
+The alerts evaluate per scraped series and use only Auspex's own labels
+(`reason`, `resource`, `database`), so they carry whatever target labels the
+scraper adds, such as `cluster` or `pod`, and thresholds apply per pod. Each
+alert under `metrics.prometheusRule.rules` has `enabled` and `severity`:
+
+| Alert | Fires when | Thresholds (default) |
+|---|---|---|
+| `AuspexEntriesDropped` | Entries are dropped for a reason other than `sink_rejected` | `entriesDropped.perSecond` (`1`), `for` (`10m`) |
+| `AuspexSinkRejected` | ClickHouse rejected a batch (e.g. schema mismatch) | none, any rejection |
+| `AuspexNoRecentInsert` | Entries arrive but no insert succeeded | `noRecentInsert.seconds` (`300`) |
+| `AuspexQueueNearlyFull` | Queue depth over capacity | `queueNearlyFull.ratio` (`0.8`), `for` (`5m`) |
+| `AuspexKubernetesInformerNotSynced` | An informer has not synced | `kubernetesInformerNotSynced.for` (`10m`) |
+| `AuspexGeoIPDatabaseStale` | A configured MMDB is not loaded or too old; only with Geo/ASN data set up | `geoipDatabaseStale.maxAgeDays` (`14`), `for` (`30m`) |
+
 ## Sizing
 
 Auspex buffers entries in a queue sized by entry count before inserting them.
