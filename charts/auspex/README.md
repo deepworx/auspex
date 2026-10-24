@@ -25,6 +25,8 @@ helm install auspex ./charts/auspex \
 
 Envoy sends access logs to the Service `auspex.<namespace>:8080` (port name
 `grpc`). Metrics, liveness and readiness are served on port `8081` (`admin`).
+[`examples/`](examples/README.md) has the Envoy Gateway `EnvoyProxy` that
+points Envoy at that Service.
 
 ## Configuration
 
@@ -39,6 +41,8 @@ keys itself and overrides them in `config`:
 | `clickhouse.ca_file` | `/etc/auspex/clickhouse-ca/ca.crt`, when `clickhouse.ca` is set |
 | `als.listen_address` | `:<service.grpcPort>` |
 | `admin.listen_address` | `:<service.adminPort>` |
+| `als.tls.cert_file` / `key_file` | `/etc/auspex/als-tls/tls.crt` / `tls.key`, when `als.tls.mode` is not `none` |
+| `geoip.city_database` / `asn_database` | `/var/lib/auspex/geoip/<geoip.cityFile>` / `<geoip.asnFile>`, when GeoIP is set up |
 
 A change to `config` rolls the Deployment through the `checksum/config` pod
 annotation. Rendering fails without `config.cluster` or
@@ -62,6 +66,78 @@ annotation. Rendering fails without `config.cluster` or
 | `terminationGracePeriodSeconds` | `30` | |
 | `serviceAccount.create` / `rbac.create` | `true` | |
 | `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName`, `imagePullSecrets`, `podAnnotations`, `podLabels` | empty | Passed through to the pod |
+
+## ALS TLS
+
+The ALS port serves plaintext gRPC by default. `als.tls.mode` turns on
+server-only TLS:
+
+| Mode | Certificate source |
+|---|---|
+| `none` | Plaintext (default) |
+| `existingSecret` | The `kubernetes.io/tls` Secret `als.tls.secretName` (keys `tls.crt`, `tls.key`) |
+| `certManager` | A cert-manager `Certificate` from `als.tls.certManager.issuerRef` (required), written to `als.tls.secretName` or `<fullname>-als-tls` |
+
+With `certManager`, `dnsNames` default to the Service DNS names
+(`<fullname>`, `<fullname>.<namespace>`, `<fullname>.<namespace>.svc` and
+`<fullname>.<namespace>.svc.cluster.local`), and `duration` and `renewBefore`
+are passed through. The chart never creates a CA or an issuer.
+
+The Secret is mounted as a whole volume, so Auspex hot-reloads the renewed
+certificate without a restart. Existing streams move to the new certificate
+when they reach their max stream age.
+
+The chart only covers the Auspex side. The operator configures TLS for the
+ALS backend in their `EnvoyProxy` themselves, for example with a
+`BackendTLSPolicy` on the Auspex Service that trusts the issuing CA. Client
+certificates (mTLS) are not supported.
+
+## Geo/ASN data
+
+Auspex enriches client addresses from MaxMind City and ASN databases (MMDB).
+Without them it runs without Geo/ASN. Set at most one of these; rendering
+fails if both are set:
+
+- `geoip.updater.enabled` adds a `geoipupdate` sidecar that downloads
+  `geoip.updater.editions` (default `GeoLite2-City GeoLite2-ASN`) every
+  `geoip.updater.frequencyHours` (default 6) into a shared `emptyDir`. The
+  MaxMind credentials come from the Secret `geoip.updater.existingSecret`,
+  keys `accountID` and `licenseKey`, passed as `*_FILE`:
+
+  ```sh
+  kubectl create secret generic maxmind \
+    --from-literal=accountID=<account id> \
+    --from-literal=licenseKey=<license key>
+  ```
+
+- `geoip.volume` mounts any pod volume source holding the databases, for
+  example `persistentVolumeClaim: {claimName: geoip}`.
+
+`geoip.cityFile` and `geoip.asnFile` name the database files in the volume
+(defaults `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb`, which match the
+default editions). Leave one empty to skip that database. Auspex picks up
+replaced files without a restart.
+
+## NetworkPolicy
+
+`networkPolicy.enabled` (default `false`) renders an ingress-only
+NetworkPolicy for the Auspex pods. The ALS port accepts traffic only from
+`networkPolicy.als.from`, a list of `NetworkPolicyPeer`s, typically the Envoy
+proxy pods; rendering fails if it is empty. The admin port is reachable from
+`networkPolicy.admin.from`, or from anywhere when that is empty (the default).
+
+```yaml
+networkPolicy:
+  enabled: true
+  als:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: envoy-gateway-system
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/component: proxy
+```
 
 ## Sizing
 
