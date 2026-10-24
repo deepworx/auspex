@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"bytes"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	datav3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
+	"github.com/oschwald/maxminddb-golang/v2"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/deepworx/auspex/internal/config"
@@ -164,6 +167,50 @@ func TestUnknownAndNonPublicClientAddressesKeepTypeDefaults(t *testing.T) {
 		assertMetric(t, h, `auspex_geoip_lookups_total{database="`+db+`",result="not_found"}`, 1)
 		assertMetric(t, h, `auspex_geoip_lookups_total{database="`+db+`",result="not_public"}`, 10)
 	}
+}
+
+func TestUndecodableRecordCountsAsErrorAndKeepsTypeDefaults(t *testing.T) {
+	t.Parallel()
+	const clientIP = "89.160.20.130"
+	h := harness.New(t, withGeoIP(cityTestDB, ""), harness.WithConfig(func(cfg *config.Config, _ string) {
+		if err := os.WriteFile(cfg.GeoIP.ASNDatabase, corruptRecord(t, asnTestDB, clientIP), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}))
+	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
+
+	sendFromClient(t, stream, clientIP)
+
+	awaitRowFrom(t, h, clientIP)
+	got := queryGeo(t, h, clientIP)
+	if got.asn != 0 || got.asOrg != "" {
+		t.Errorf("asn, as_org = %d, %q, want type defaults", got.asn, got.asOrg)
+	}
+	assertMetric(t, h, `auspex_geoip_lookups_total{database="asn",result="error"}`, 1)
+	assertMetric(t, h, `auspex_geoip_lookups_total{database="city",result="found"}`, 1)
+}
+
+// corruptRecord returns the named test MMDB with the data record of ip
+// turned from a map into a uint16, so it is found but can't be decoded.
+func corruptRecord(t *testing.T, name, ip string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "geoip", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := maxminddb.OpenBytes(bytes.Clone(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := reader.Lookup(netip.MustParseAddr(ip))
+	if !res.Found() {
+		t.Fatalf("%s is not in %s", ip, name)
+	}
+	const dataSectionSeparator = 16
+	searchTree := reader.Metadata.NodeCount * reader.Metadata.RecordSize / 4
+	const uint16Control = 0b101 << 5
+	data[int(searchTree)+dataSectionSeparator+int(res.Offset())] = uint16Control
+	return data
 }
 
 func TestMissingMMDBsArePickedUpWithoutRestart(t *testing.T) {

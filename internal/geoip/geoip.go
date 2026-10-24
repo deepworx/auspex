@@ -30,6 +30,7 @@ const (
 	resultFound     = "found"
 	resultNotFound  = "not_found"
 	resultNotPublic = "not_public"
+	resultError     = "error"
 )
 
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
@@ -89,17 +90,10 @@ func (e *Enricher) Enrich(r *row.Row) {
 }
 
 func (e *Enricher) lookupCity(addr netip.Addr, r *row.Row) {
-	reader := e.city.reader.Load()
-	if reader == nil {
-		return
-	}
 	var rec cityRecord
-	res := reader.Lookup(addr)
-	if !res.Found() || res.Decode(&rec) != nil {
-		e.count(e.city, resultNotFound)
+	if !e.lookup(e.city, addr, &rec) {
 		return
 	}
-	e.count(e.city, resultFound)
 	r.ClientCountry = rec.Country.ISOCode
 	if len(rec.Subdivisions) > 0 {
 		r.ClientSubdivision = rec.Subdivisions[0].Names.English
@@ -111,19 +105,33 @@ func (e *Enricher) lookupCity(addr netip.Addr, r *row.Row) {
 }
 
 func (e *Enricher) lookupASN(addr netip.Addr, r *row.Row) {
-	reader := e.asn.reader.Load()
-	if reader == nil {
-		return
-	}
 	var rec asnRecord
-	res := reader.Lookup(addr)
-	if !res.Found() || res.Decode(&rec) != nil {
-		e.count(e.asn, resultNotFound)
+	if !e.lookup(e.asn, addr, &rec) {
 		return
 	}
-	e.count(e.asn, resultFound)
 	r.ClientASN = rec.Number
 	r.ClientASOrg = rec.Organization
+}
+
+// lookup decodes the record for addr into rec and counts the result. It
+// reports false when db is not loaded or has no usable record.
+func (e *Enricher) lookup(db *database, addr netip.Addr, rec any) bool {
+	reader := db.reader.Load()
+	if reader == nil {
+		return false
+	}
+	res := reader.Lookup(addr)
+	result := resultFound
+	switch {
+	case res.Err() != nil:
+		result = resultError
+	case !res.Found():
+		result = resultNotFound
+	case res.Decode(rec) != nil:
+		result = resultError
+	}
+	e.lookups.WithLabelValues(db.name, result).Inc()
+	return result == resultFound
 }
 
 // count records a lookup result for a loaded database only.
