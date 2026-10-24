@@ -33,6 +33,21 @@ func TestStreamClosesWithOKAfterJitteredMaxAge(t *testing.T) {
 	h.AssertAccounting(t)
 }
 
+func TestLogSourceClosingItsStreamCountsAsLogSourceClose(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
+	stream.SendHTTP(t, batchEntry("/"))
+
+	if err := stream.Close(); err != nil {
+		t.Fatalf("stream closed with %v, want OK", err)
+	}
+
+	h.AwaitMetric(t, 1, "auspex_stream_closes_total", "reason", "log_source")
+	h.AwaitCount(t, 1, countRows, h.Cluster)
+	h.AssertAccounting(t)
+}
+
 func TestShutdownClosesStreamsAndInsertsQueuedEntries(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithConfig(func(cfg *config.Config, _ string) {

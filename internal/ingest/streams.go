@@ -11,10 +11,10 @@ import (
 
 // Stream close reasons (label reason of auspex_stream_closes_total).
 const (
-	CloseMaxAge   = "max_age"
-	CloseShutdown = "shutdown"
-	CloseClient   = "client"
-	CloseError    = "error"
+	CloseMaxAge    = "max_age"
+	CloseShutdown  = "shutdown"
+	CloseLogSource = "log_source"
+	CloseError     = "error"
 )
 
 type streamMetrics struct {
@@ -35,7 +35,7 @@ func newStreamMetrics(reg prometheus.Registerer) *streamMetrics {
 			Help:      "ALS streams ended, by reason.",
 		}, []string{"reason"}),
 	}
-	for _, reason := range []string{CloseMaxAge, CloseShutdown, CloseClient, CloseError} {
+	for _, reason := range []string{CloseMaxAge, CloseShutdown, CloseLogSource, CloseError} {
 		m.closes.WithLabelValues(reason)
 	}
 	reg.MustRegister(m.open, m.closes)

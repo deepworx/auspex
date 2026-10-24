@@ -64,7 +64,7 @@ func (s *Server) CloseStreams() {
 	s.closeStreams.Do(func() { close(s.closing) })
 }
 
-// StreamAccessLogs receives until the client closes the stream, the stream
+// StreamAccessLogs receives until the Log Source closes the stream, the stream
 // reaches its max age or the server closes streams.
 func (s *Server) StreamAccessLogs(stream alsv3.AccessLogService_StreamAccessLogsServer) error {
 	age := s.clock.NewTimer(jitteredAge(s.maxAge))
@@ -92,7 +92,7 @@ func (s *Server) serve(stream alsv3.AccessLogService_StreamAccessLogsServer, exp
 			st.handle(msg)
 		case err := <-recvErr:
 			if errors.Is(err, io.EOF) {
-				return CloseClient, nil
+				return CloseLogSource, nil
 			}
 			return CloseError, err
 		case <-expired:
