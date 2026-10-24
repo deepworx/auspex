@@ -1,0 +1,212 @@
+{{- $ca := .Values.clickhouse.ca }}
+{{- $alsTLSSecret := include "auspex.alsTLSSecretName" . }}
+{{- $geoipVolume := include "auspex.geoipVolume" . }}
+{{- $updater := .Values.geoip.updater }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "auspex.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "auspex.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "auspex.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include "auspex.config" . | sha256sum }}
+        {{- if .Values.metrics.scrapeAnnotations.enabled }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.service.adminPort | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "auspex.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "auspex.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: auspex
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --config=/etc/auspex/config.yaml
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.service.grpcPort }}
+              protocol: TCP
+            - name: admin
+              containerPort: {{ .Values.service.adminPort }}
+              protocol: TCP
+          {{- with (.Values.resources.limits | default dict).memory }}
+          env:
+            - name: GOMEMLIMIT
+              value: {{ include "auspex.memoryBytes" . | int64 | mulf 0.9 | floor | int64 | quote }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            privileged: false
+            capabilities:
+              drop: [ALL]
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: config
+              mountPath: /etc/auspex/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: clickhouse-credentials
+              mountPath: /etc/auspex/clickhouse
+              readOnly: true
+            {{- if or $ca.existingSecret $ca.existingConfigMap }}
+            - name: clickhouse-ca
+              mountPath: /etc/auspex/clickhouse-ca
+              readOnly: true
+            {{- end }}
+            {{- if $alsTLSSecret }}
+            - name: als-tls
+              mountPath: /etc/auspex/als-tls
+              readOnly: true
+            {{- end }}
+            {{- if $geoipVolume }}
+            - name: geoip
+              mountPath: /var/lib/auspex/geoip
+              readOnly: true
+            {{- end }}
+        {{- if $updater.enabled }}
+        - name: geoipupdate
+          image: "{{ $updater.image.repository }}:{{ $updater.image.tag }}"
+          imagePullPolicy: {{ $updater.image.pullPolicy }}
+          env:
+            - name: GEOIPUPDATE_ACCOUNT_ID_FILE
+              value: /etc/geoipupdate/accountID
+            - name: GEOIPUPDATE_LICENSE_KEY_FILE
+              value: /etc/geoipupdate/licenseKey
+            - name: GEOIPUPDATE_EDITION_IDS
+              value: {{ join " " $updater.editions | quote }}
+            - name: GEOIPUPDATE_FREQUENCY
+              value: {{ $updater.frequencyHours | quote }}
+            - name: GEOIPUPDATE_DB_DIR
+              value: /var/lib/geoip
+          resources:
+            {{- toYaml $updater.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            privileged: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: geoip
+              mountPath: /var/lib/geoip
+            - name: geoipupdate-credentials
+              mountPath: /etc/geoipupdate
+              readOnly: true
+            - name: geoipupdate-tmp
+              mountPath: /tmp
+        {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "auspex.fullname" . }}
+        - name: clickhouse-credentials
+          secret:
+            secretName: {{ .Values.clickhouse.existingSecret }}
+            items:
+              - key: {{ .Values.clickhouse.usernameKey }}
+                path: username
+              - key: {{ .Values.clickhouse.passwordKey }}
+                path: password
+        {{- if $ca.existingSecret }}
+        - name: clickhouse-ca
+          secret:
+            secretName: {{ $ca.existingSecret }}
+            items:
+              - key: {{ $ca.key }}
+                path: ca.crt
+        {{- else if $ca.existingConfigMap }}
+        - name: clickhouse-ca
+          configMap:
+            name: {{ $ca.existingConfigMap }}
+            items:
+              - key: {{ $ca.key }}
+                path: ca.crt
+        {{- end }}
+        {{- if $alsTLSSecret }}
+        - name: als-tls
+          secret:
+            secretName: {{ $alsTLSSecret }}
+        {{- end }}
+        {{- with $geoipVolume }}
+        - name: geoip
+          {{- . | nindent 10 }}
+        {{- end }}
+        {{- if $updater.enabled }}
+        - name: geoipupdate-credentials
+          secret:
+            secretName: {{ $updater.existingSecret }}
+        - name: geoipupdate-tmp
+          emptyDir: {}
+        {{- end }}

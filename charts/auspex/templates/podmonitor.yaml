@@ -1,0 +1,27 @@
+{{- with .Values.metrics.podMonitor }}
+{{- if .enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "auspex.fullname" $ }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "auspex.labels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "auspex.selectorLabels" $ | nindent 6 }}
+  podMetricsEndpoints:
+    - port: admin
+      path: /metrics
+      {{- with .interval }}
+      interval: {{ . }}
+      {{- end }}
+      {{- with .scrapeTimeout }}
+      scrapeTimeout: {{ . }}
+      {{- end }}
+{{- end }}
+{{- end }}

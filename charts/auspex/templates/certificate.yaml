@@ -1,0 +1,31 @@
+{{- if eq .Values.als.tls.mode "certManager" }}
+{{- $cm := .Values.als.tls.certManager }}
+{{- $fullname := include "auspex.fullname" . }}
+{{- $service := .Values.service.name }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $fullname }}-als-tls
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "auspex.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "auspex.alsTLSSecretName" . }}
+  issuerRef:
+    {{- toYaml $cm.issuerRef | nindent 4 }}
+  dnsNames:
+    {{- if $cm.dnsNames }}
+    {{- toYaml $cm.dnsNames | nindent 4 }}
+    {{- else }}
+    - {{ $service }}
+    - {{ $service }}.{{ .Release.Namespace }}
+    - {{ $service }}.{{ .Release.Namespace }}.svc
+    - {{ $service }}.{{ .Release.Namespace }}.svc.cluster.local
+    {{- end }}
+  {{- with $cm.duration }}
+  duration: {{ . }}
+  {{- end }}
+  {{- with $cm.renewBefore }}
+  renewBefore: {{ . }}
+  {{- end }}
+{{- end }}

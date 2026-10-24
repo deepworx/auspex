@@ -1,0 +1,41 @@
+# Auspex
+
+Auspex ingests access logs from Envoy proxies, enriches them with geographic, network-ownership, and Kubernetes workload metadata, and stores them in ClickHouse for security analytics and investigation.
+
+## Language
+
+**Access Log Entry**:
+One record emitted by an Envoy proxy describing a single request or connection it handled.
+_Avoid_: event, log line, record
+
+**Log Source**:
+An Envoy proxy (standalone or managed by Envoy Gateway) that streams Access Log Entries to Auspex.
+_Avoid_: client, sender, agent
+
+**Enrichment**:
+Attaching metadata to an Access Log Entry that Envoy itself did not emit (location, network owner, Kubernetes workload).
+_Avoid_: decoration, annotation
+
+**Client Address**:
+The address of the party that originated the request, as determined by the Log Source after trusted-proxy handling.
+_Avoid_: source IP, remote IP
+
+**Peer Address**:
+The address of the directly connected party on the Log Source's downstream connection; differs from the Client Address when proxies sit in between.
+
+**Downstream Workload**:
+The in-cluster party that sent the request to the Log Source: its pod, namespace, node and Workload Owner, or only its node for host-network callers.
+
+**Upstream Workload**:
+The in-cluster party the Log Source forwarded the request to, described like the Downstream Workload.
+
+**Gateway Workload**:
+The Log Source's own pod, described like the Downstream Workload.
+
+**Workload Owner**:
+The top-most controller in a pod's ownership chain (e.g. a Deployment, StatefulSet, DaemonSet, CronJob, or an operator resource), or the node for static pods.
+_Avoid_: workload (on its own), controller, app
+
+**Enriched Access Log**:
+An Access Log Entry after Enrichment, in the shape stored for analytics.
+_Avoid_: event, document

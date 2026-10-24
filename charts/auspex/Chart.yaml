@@ -1,0 +1,7 @@
+apiVersion: v2
+name: auspex
+description: Ingests Envoy access logs over ALS, enriches them and stores them in ClickHouse.
+type: application
+version: 0.1.0 # x-release-please-version
+appVersion: "0.1.0" # x-release-please-version
+kubeVersion: ">=1.30.0-0"

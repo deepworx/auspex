@@ -1,0 +1,142 @@
+name: Release Please
+
+# Merging the release PR tags vX.Y.Z and creates the GitHub release. Tags
+# pushed with GITHUB_TOKEN don't trigger other workflows, so the image and the
+# chart are published by later jobs of this same run.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/deepworx/auspex
+  CHART_REGISTRY: oci://ghcr.io/deepworx/charts
+  HELM_VERSION: v4.3.0
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  image:
+    name: Publish image
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.release-please.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate image metadata
+        id: metadata
+        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: type=raw,value=${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.title=auspex
+            org.opencontainers.image.description=Ingests Envoy access logs over ALS, enriches them and stores them in ClickHouse.
+            org.opencontainers.image.version=${{ env.VERSION }}
+
+      # The Dockerfile cross-compiles on the build platform, so arm64 needs no QEMU.
+      - name: Build and push
+        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+          annotations: ${{ steps.metadata.outputs.annotations }}
+          cache-from: type=gha,scope=auspex
+          cache-to: type=gha,mode=max,scope=auspex
+
+  chart:
+    name: Publish chart
+    # After the image, so a published chart never points at a missing image.
+    needs: [release-please, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.release-please.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      # release-please bumps both fields through the extra-files annotations.
+      - name: Check the chart version
+        run: |
+          set -euo pipefail
+          chart="$(helm show chart charts/auspex)"
+          version="$(awk '$1 == "version:" { print $2 }' <<<"${chart}")"
+          app_version="$(awk '$1 == "appVersion:" { print $2 }' <<<"${chart}")"
+          if [[ "${version}" != "${VERSION}" || "${app_version}" != "${VERSION}" ]]; then
+            echo "::error::Chart.yaml has version ${version} and appVersion ${app_version}, want ${VERSION}" >&2
+            exit 1
+          fi
+
+      - name: Package chart
+        run: helm package charts/auspex --destination "${RUNNER_TEMP}/chart"
+
+      - name: Push chart
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          helm registry login ghcr.io --username "${REGISTRY_USER}" --password-stdin <<<"${REGISTRY_PASSWORD}"
+          helm push "${RUNNER_TEMP}/chart/auspex-${VERSION}.tgz" "${CHART_REGISTRY}"
+          {
+            echo "## Published ${VERSION}"
+            echo
+            echo "- Image: \`${IMAGE}:${VERSION}\`"
+            echo "- Chart: \`helm install auspex ${CHART_REGISTRY}/auspex --version ${VERSION}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
