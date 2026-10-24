@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/deepworx/auspex/internal/config"
 	"github.com/deepworx/auspex/internal/enrich"
 	"github.com/deepworx/auspex/internal/row"
 )
@@ -27,6 +28,9 @@ type Workload struct {
 	Namespace string
 	Pod       string
 	Node      string
+
+	PodLabels       map[string]string
+	NamespaceLabels map[string]string
 }
 
 // Enricher resolves workloads from informer caches.
@@ -40,21 +44,21 @@ type Enricher struct {
 }
 
 // New prepares the informers and registers the metrics. The informers start
-// with Start. An address inside one of podCIDRs that matches no pod or node
-// resolves to `unresolved`.
-func New(client kubernetes.Interface, podCIDRs []netip.Prefix, reg prometheus.Registerer) *Enricher {
+// with Start. An address inside one of the pod CIDRs that matches no pod or
+// node resolves to `unresolved`.
+func New(client kubernetes.Interface, cfg config.Kubernetes, reg prometheus.Registerer) *Enricher {
 	factory := informers.NewSharedInformerFactory(client, 0)
 	e := &Enricher{
-		podCIDRs:    podCIDRs,
+		podCIDRs:    cfg.PodPrefixes(),
 		factory:     factory,
 		pods:        factory.Core().V1().Pods().Informer(),
 		nodes:       factory.Core().V1().Nodes().Informer(),
 		namespaces:  factory.Core().V1().Namespaces().Informer(),
 		resolutions: newResolutions(),
 	}
-	mustSetup(e.pods, trimPod, podIPs)
+	mustSetup(e.pods, trimPod(cfg.PodLabels), podIPs)
 	mustSetup(e.nodes, trimNode, nodeAddresses)
-	mustSetup(e.namespaces, trimNamespace, nil)
+	mustSetup(e.namespaces, trimNamespace(cfg.NamespaceLabels), nil)
 	e.register(reg)
 	return e
 }
@@ -96,7 +100,7 @@ func (e *Enricher) Resolve(addr netip.Addr, _ time.Time) Workload {
 		return Workload{Kind: row.KindNode, Node: n.Name}
 	}
 	if p, ok := e.podAt(addr); ok {
-		return Workload{Kind: row.KindPod, Namespace: p.Namespace, Pod: p.Name, Node: p.Spec.NodeName}
+		return e.podWorkload(p)
 	}
 	for _, prefix := range e.podCIDRs {
 		if prefix.Contains(addr) {
@@ -178,24 +182,31 @@ func (s streamEnricher) Enrich(r *row.Row) {
 	u := s.e.Resolve(r.UpstreamAddress, r.Timestamp)
 	g := s.gateway
 	r.DownstreamKind, r.DownstreamNamespace, r.DownstreamPod, r.DownstreamNode = d.Kind, d.Namespace, d.Pod, d.Node
+	r.DownstreamPodLabels, r.DownstreamNamespaceLabels = d.PodLabels, d.NamespaceLabels
 	r.UpstreamKind, r.UpstreamNamespace, r.UpstreamPod, r.UpstreamNode = u.Kind, u.Namespace, u.Pod, u.Node
+	r.UpstreamPodLabels, r.UpstreamNamespaceLabels = u.PodLabels, u.NamespaceLabels
 	r.GatewayKind, r.GatewayNamespace, r.GatewayPod, r.GatewayNode = g.Kind, g.Namespace, g.Pod, g.Node
+	r.GatewayPodLabels, r.GatewayNamespaceLabels = g.PodLabels, g.NamespaceLabels
 	s.e.resolutions.WithLabelValues(RoleDownstream, d.Kind).Inc()
 	s.e.resolutions.WithLabelValues(RoleUpstream, u.Kind).Inc()
 	s.e.resolutions.WithLabelValues(RoleGateway, g.Kind).Inc()
 }
 
 // trimPod keeps only what resolution needs, bounding cache memory.
-func trimPod(obj any) (any, error) {
-	p, ok := obj.(*corev1.Pod)
-	if !ok {
-		return obj, nil
+func trimPod(allowedLabels []string) cache.TransformFunc {
+	return func(obj any) (any, error) {
+		p, ok := obj.(*corev1.Pod)
+		if !ok {
+			return obj, nil
+		}
+		meta := trimMeta(p.ObjectMeta)
+		meta.Labels = allowlisted(p.Labels, allowedLabels)
+		return &corev1.Pod{
+			ObjectMeta: meta,
+			Spec:       corev1.PodSpec{NodeName: p.Spec.NodeName},
+			Status:     corev1.PodStatus{PodIPs: p.Status.PodIPs},
+		}, nil
 	}
-	return &corev1.Pod{
-		ObjectMeta: trimMeta(p.ObjectMeta),
-		Spec:       corev1.PodSpec{NodeName: p.Spec.NodeName},
-		Status:     corev1.PodStatus{PodIPs: p.Status.PodIPs},
-	}, nil
 }
 
 func trimNode(obj any) (any, error) {
@@ -209,12 +220,29 @@ func trimNode(obj any) (any, error) {
 	}, nil
 }
 
-func trimNamespace(obj any) (any, error) {
-	ns, ok := obj.(*corev1.Namespace)
-	if !ok {
-		return obj, nil
+func trimNamespace(allowedLabels []string) cache.TransformFunc {
+	return func(obj any) (any, error) {
+		ns, ok := obj.(*corev1.Namespace)
+		if !ok {
+			return obj, nil
+		}
+		meta := trimMeta(ns.ObjectMeta)
+		meta.Labels = allowlisted(ns.Labels, allowedLabels)
+		return &corev1.Namespace{ObjectMeta: meta}, nil
 	}
-	return &corev1.Namespace{ObjectMeta: trimMeta(ns.ObjectMeta)}, nil
+}
+
+func allowlisted(labels map[string]string, allowed []string) map[string]string {
+	var kept map[string]string
+	for _, key := range allowed {
+		if v, ok := labels[key]; ok {
+			if kept == nil {
+				kept = make(map[string]string, len(allowed))
+			}
+			kept[key] = v
+		}
+	}
+	return kept
 }
 
 func trimMeta(m metav1.ObjectMeta) metav1.ObjectMeta {
@@ -226,4 +254,12 @@ func trimMeta(m metav1.ObjectMeta) metav1.ObjectMeta {
 		OwnerReferences:   m.OwnerReferences,
 		DeletionTimestamp: m.DeletionTimestamp,
 	}
+}
+
+func (e *Enricher) podWorkload(p *corev1.Pod) Workload {
+	w := Workload{Kind: row.KindPod, Namespace: p.Namespace, Pod: p.Name, Node: p.Spec.NodeName, PodLabels: p.Labels}
+	if obj, ok, _ := e.namespaces.GetStore().GetByKey(p.Namespace); ok {
+		w.NamespaceLabels = obj.(*corev1.Namespace).Labels
+	}
+	return w
 }

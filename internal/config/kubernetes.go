@@ -10,6 +10,10 @@ type Kubernetes struct {
 	// PodCIDRs are the cluster's pod ranges. An address inside one that
 	// matches no pod is `unresolved` instead of `external`.
 	PodCIDRs []string `yaml:"pod_cidrs"`
+	// PodLabels and NamespaceLabels are the label keys copied into each
+	// Workload's label maps. Other labels are dropped from the cache.
+	PodLabels       []string `yaml:"pod_labels"`
+	NamespaceLabels []string `yaml:"namespace_labels"`
 }
 
 func defaultKubernetes() Kubernetes {

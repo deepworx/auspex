@@ -7,6 +7,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/deepworx/auspex/internal/config"
 	"github.com/deepworx/auspex/internal/enrich"
 	"github.com/deepworx/auspex/internal/k8s"
 	"github.com/deepworx/auspex/internal/row"
@@ -16,7 +17,7 @@ import (
 // has no Gateway Workload address.
 func TestGatewayWithoutPeerOrNodeIDIsNone(t *testing.T) {
 	t.Parallel()
-	e := k8s.New(fake.NewClientset(), nil, prometheus.NewRegistry())
+	e := k8s.New(fake.NewClientset(), config.Kubernetes{}, prometheus.NewRegistry())
 	e.Start(t.Context())
 	deadline := time.Now().Add(10 * time.Second)
 	for !e.Synced() {
