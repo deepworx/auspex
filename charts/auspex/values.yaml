@@ -75,6 +75,17 @@ geoip:
   cityFile: GeoLite2-City.mmdb
   asnFile: GeoLite2-ASN.mmdb
 
+# Ingress-only NetworkPolicy for the Auspex pods.
+networkPolicy:
+  enabled: false
+  als:
+    # NetworkPolicyPeers allowed to reach the ALS port, typically the Envoy
+    # proxy pods. Required when enabled.
+    from: []
+  admin:
+    # NetworkPolicyPeers allowed to reach the admin port; empty allows all.
+    from: []
+
 image:
   # Placeholder until the image registry is decided; override per install.
   repository: registry.example.com/auspex
