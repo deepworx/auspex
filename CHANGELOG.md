@@ -1,7 +1,20 @@
 # Changelog
 
+Every release has an entry, newest first. Release Please writes the entries from conventional commits. Each entry also states the **minimum schema version**: the highest `schema/` file number that must be applied before rolling out that release. Roll out by applying the schema first, then the writers (see [docs/warehouse.md](docs/warehouse.md#upgrading)). [docs/releasing.md](docs/releasing.md) describes how the minimum schema version gets into each entry.
+
+## Unreleased
+
+Minimum schema version: 1
+
+### Schema
+- None.
+
 ## 0.1.0 (2026-10-24)
 
+Minimum schema version: 1
+
+### Schema
+- `000001_create_access_logs.up.sql`: creates `access_logs_local` and `access_logs`.
 
 ### Features
 
@@ -44,14 +57,3 @@
 * **k8s:** keep resolved kind for gateway fallback ([20d2dab](https://github.com/deepworx/auspex/commit/20d2dab7789a56bcd3fe0621f16959183d737889))
 * **service:** count drain budget from shutdown start ([ab2e3cf](https://github.com/deepworx/auspex/commit/ab2e3cfa0bcc25ba4b66746756c677356df2a593))
 * **sink:** classify errors by ClickHouse code first ([cd24993](https://github.com/deepworx/auspex/commit/cd2499333e365089780be7e4449c29ffb5315034))
-
-## Changelog
-
-Every release has an entry, newest first. Release Please writes the entries from conventional commits. Each entry also states the **minimum schema version**: the highest `schema/` file number that must be applied before rolling out that release. Roll out by applying the schema first, then the writers (see [docs/warehouse.md](docs/warehouse.md#upgrading)). [docs/releasing.md](docs/releasing.md) describes how the minimum schema version gets into each entry.
-
-## Unreleased
-
-Minimum schema version: 1
-
-### Schema
-- `000001_create_access_logs.up.sql`: creates `access_logs_local` and `access_logs`.
