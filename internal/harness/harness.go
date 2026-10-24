@@ -121,6 +121,8 @@ func New(t testing.TB, opts ...Option) *Harness {
 	go func() { done <- svc.Run(ctx) }()
 	t.Cleanup(func() {
 		proxy.setPaused(false)
+		proxy.setHolding(false)
+		proxy.setStopped(false)
 		cancel()
 		select {
 		case err := <-done:

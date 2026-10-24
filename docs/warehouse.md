@@ -90,9 +90,9 @@ GRANT INSERT ON auspex.access_logs_local TO auspex_writer;
 
 The grant on `access_logs_local` is only needed when the cluster uses an inter-server `<secret>`: then the shards run the insert as the initial user. With `<user>`/`<password>` in `remote_servers` the grant on `access_logs` is enough. Add `ON CLUSTER 'default'` to the statements unless your access entities are stored replicated.
 
-Before each batch the client looks up the table's columns. ClickHouse allows that implicitly to any user with a privilege on the table, so no `SELECT` or `SHOW COLUMNS` grant is needed.
+Auspex looks up the table's columns (`DESCRIBE TABLE`) before its first batch and again after a rejected one. ClickHouse allows that implicitly to any user with a privilege on the table, so no `SELECT` or `SHOW COLUMNS` grant is needed.
 
-Auspex reads the password from the file at `clickhouse.password_file` and connects with `clickhouse.username`.
+Auspex reads the password from the file at `clickhouse.password_file` and connects with `clickhouse.username`. It re-reads the file for every request, so a rotated password takes effect on the next insert without a restart. Rotate it in ClickHouse and in the file at about the same time: a batch sent with a stale password is rejected and dropped as `sink_rejected`.
 
 ## Compatibility rules
 
