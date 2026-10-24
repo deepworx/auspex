@@ -6,6 +6,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -18,10 +19,15 @@ import (
 	"github.com/deepworx/auspex/internal/row"
 )
 
-// Writer persists one batch.
+// Writer persists one batch. An error wrapping ErrRejected means the
+// warehouse refused the batch for good; any other error means it gave up
+// reaching the warehouse.
 type Writer interface {
 	Write(ctx context.Context, rows []*row.Row) error
 }
+
+// ErrRejected marks a batch the warehouse will never accept.
+var ErrRejected = errors.New("batch rejected")
 
 // Flush triggers (label trigger of auspex_flushes_total).
 const (
@@ -173,8 +179,11 @@ func (p *Pipeline) flush(ctx context.Context, b *batch, trigger string) {
 	p.metrics.batchRows.Observe(float64(n))
 	if err := p.writer.Write(ctx, b.rows); err != nil {
 		reason := metrics.DropSinkUnavailable
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			reason = metrics.DropShutdown
+		case errors.Is(err, ErrRejected):
+			reason = metrics.DropSinkRejected
 		}
 		p.logger.Warn("dropping batch", "rows", n, "reason", reason, "error", err)
 		p.drop(b, reason)

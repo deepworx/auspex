@@ -126,6 +126,8 @@ func New(t testing.TB, opts ...Option) *Harness {
 	go func() { h.done <- svc.Run(ctx) }()
 	t.Cleanup(func() {
 		proxy.setPaused(false)
+		proxy.setHolding(false)
+		proxy.setStopped(false)
 		h.Shutdown(t)
 	})
 	if s.kubeGate == nil {
