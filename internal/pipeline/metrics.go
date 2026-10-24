@@ -9,10 +9,11 @@ import (
 // pipelineMetrics complete the accounting of metrics.NewReceived:
 // received = inserted + dropped + in flight.
 type pipelineMetrics struct {
-	inserted  prometheus.Counter
-	inFlight  prometheus.Gauge
-	flushes   *prometheus.CounterVec
-	batchRows prometheus.Histogram
+	inserted   prometheus.Counter
+	inFlight   prometheus.Gauge
+	flushes    *prometheus.CounterVec
+	batchRows  prometheus.Histogram
+	batchBytes prometheus.Histogram
 }
 
 func newMetrics(reg prometheus.Registerer, capacity int, depth func() int) *pipelineMetrics {
@@ -38,6 +39,12 @@ func newMetrics(reg prometheus.Registerer, capacity int, depth func() int) *pipe
 			Help:      "Rows per flushed batch.",
 			Buckets:   prometheus.ExponentialBuckets(1, 4, 9),
 		}),
+		batchBytes: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Namespace: metrics.Namespace,
+			Name:      "batch_bytes",
+			Help:      "Estimated encoded bytes per flushed batch, before compression.",
+			Buckets:   prometheus.ExponentialBuckets(1<<10, 4, 9),
+		}),
 	}
 	queueDepth := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: metrics.Namespace,
@@ -54,6 +61,6 @@ func newMetrics(reg prometheus.Registerer, capacity int, depth func() int) *pipe
 	for _, trigger := range []string{TriggerRows, TriggerBytes, TriggerInterval, TriggerShutdown} {
 		m.flushes.WithLabelValues(trigger)
 	}
-	reg.MustRegister(m.inserted, m.inFlight, m.flushes, m.batchRows, queueDepth, queueCapacity)
+	reg.MustRegister(m.inserted, m.inFlight, m.flushes, m.batchRows, m.batchBytes, queueDepth, queueCapacity)
 	return m
 }

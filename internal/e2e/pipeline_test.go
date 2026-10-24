@@ -72,6 +72,7 @@ func TestBatchFlushesOnInterval(t *testing.T) {
 	m := h.Scrape(t)
 	assertEqual(t, "interval flushes", m.Value("auspex_flushes_total", "trigger", "interval"), 1)
 	assertEqual(t, "batch rows observed", m.Value("auspex_batch_rows"), 1)
+	assertEqual(t, "batch bytes observed", m.Value("auspex_batch_bytes"), 1)
 	h.AssertAccounting(t)
 }
 

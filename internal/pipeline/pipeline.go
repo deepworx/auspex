@@ -207,6 +207,7 @@ func (p *Pipeline) flush(ctx context.Context, b *batch, trigger string) {
 	}
 	p.metrics.flushes.WithLabelValues(trigger).Inc()
 	p.metrics.batchRows.Observe(float64(n))
+	p.metrics.batchBytes.Observe(float64(b.bytes))
 	if err := p.writer.Write(ctx, b.rows); err != nil {
 		reason := metrics.DropSinkUnavailable
 		switch {
