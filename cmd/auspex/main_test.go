@@ -77,6 +77,17 @@ clickhouse:
 `,
 			wantErr: "passwort",
 		},
+		{
+			name: "invalid pod CIDR",
+			config: `
+cluster: test
+clickhouse:
+  url: https://clickhouse.example:8443
+kubernetes:
+  pod_cidrs: [10.244.0.0/16, 10.244.0.0]
+`,
+			wantErr: `kubernetes.pod_cidrs: invalid CIDR "10.244.0.0"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -16,12 +16,14 @@ import (
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/clock"
 
 	"github.com/deepworx/auspex/internal/admin"
 	"github.com/deepworx/auspex/internal/config"
 	"github.com/deepworx/auspex/internal/enrich"
 	"github.com/deepworx/auspex/internal/ingest"
+	"github.com/deepworx/auspex/internal/k8s"
 	"github.com/deepworx/auspex/internal/metrics"
 	"github.com/deepworx/auspex/internal/pipeline"
 	"github.com/deepworx/auspex/internal/sink"
@@ -53,8 +55,9 @@ type Service struct {
 	cfg  config.Config
 	opts Options
 
-	sink     *sink.ClickHouse
-	pipeline *pipeline.Pipeline
+	sink       *sink.ClickHouse
+	pipeline   *pipeline.Pipeline
+	kubernetes *k8s.Enricher
 
 	alsListener net.Listener
 	alsServer   *grpc.Server
@@ -73,14 +76,19 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 
 	registry := metrics.NewRegistry()
 
-	var err error
+	client, err := kubernetesClient(opts.Kubernetes)
+	if err != nil {
+		return nil, err
+	}
+	s.kubernetes = k8s.New(client, cfg.Kubernetes.PodPrefixes(), registry)
+
 	s.sink, err = sink.Open(cfg.ClickHouse)
 	if err != nil {
 		return nil, err
 	}
 	s.pipeline = pipeline.New(pipeline.DefaultSettings, opts.Clock, s.sink, opts.Logger)
 
-	var enrichers []enrich.Enricher
+	enrichers := []enrich.Enricher{s.kubernetes}
 	s.alsServer = grpc.NewServer()
 	alsv3.RegisterAccessLogServiceServer(s.alsServer, ingest.New(cfg.Cluster, s.pipeline, enrichers, opts.Logger))
 
@@ -94,10 +102,25 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	}
 	s.adminListener = adminListener
 	s.adminServer = &http.Server{
-		Handler:           admin.Handler(registry, s.notShuttingDown),
+		Handler:           admin.Handler(registry, s.notShuttingDown, s.kubernetes.Synced),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil
+}
+
+// kubernetesClient returns client, or one built from the kubeconfig
+// environment (falling back to the in-cluster service account).
+func kubernetesClient(client kubernetes.Interface) (kubernetes.Interface, error) {
+	if client != nil {
+		return client, nil
+	}
+	restConfig, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
+		clientcmd.NewDefaultClientConfigLoadingRules(), &clientcmd.ConfigOverrides{},
+	).ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes config: %w", err)
+	}
+	return kubernetes.NewForConfig(restConfig)
 }
 
 // ALSAddr is the bound address of the ALS gRPC listener.
@@ -113,6 +136,8 @@ func (s *Service) notShuttingDown() bool { return !s.shuttingDown.Load() }
 func (s *Service) Run(ctx context.Context) error {
 	defer s.sink.Close()
 	g, ctx := errgroup.WithContext(ctx)
+	s.kubernetes.Start(ctx)
+	defer s.kubernetes.Shutdown()
 	pipelineCtx, stopPipeline := context.WithCancel(context.WithoutCancel(ctx))
 	pipelineDone := make(chan error, 1)
 	go func() { pipelineDone <- s.pipeline.Run(pipelineCtx) }()
