@@ -15,11 +15,12 @@ import (
 // Config is the complete Auspex configuration. Each section lives in its own
 // file next to this one.
 type Config struct {
-	Cluster    string     `yaml:"cluster"`
-	ClickHouse ClickHouse `yaml:"clickhouse"`
-	ALS        ALS        `yaml:"als"`
-	Admin      Admin      `yaml:"admin"`
-	Kubernetes Kubernetes `yaml:"kubernetes"`
+	Cluster         string          `yaml:"cluster"`
+	ClickHouse      ClickHouse      `yaml:"clickhouse"`
+	ALS             ALS             `yaml:"als"`
+	Admin           Admin           `yaml:"admin"`
+	DynamicMetadata DynamicMetadata `yaml:"dynamic_metadata"`
+	Kubernetes      Kubernetes      `yaml:"kubernetes"`
 }
 
 // Default returns the built-in defaults every config file is loaded over.
@@ -65,6 +66,7 @@ func (c Config) Validate() error {
 	errs = append(errs, c.ClickHouse.validate()...)
 	errs = append(errs, c.ALS.validate()...)
 	errs = append(errs, c.Admin.validate()...)
+	errs = append(errs, c.DynamicMetadata.validate()...)
 	errs = append(errs, c.Kubernetes.validate()...)
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("invalid config:\n%w", err)
