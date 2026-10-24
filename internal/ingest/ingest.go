@@ -80,12 +80,15 @@ func (s *Server) StreamAccessLogs(stream alsv3.AccessLogService_StreamAccessLogs
 }
 
 // serve handles messages until the stream should end and returns why.
-// Messages still in transit when it ends are lost.
+// Messages Recv returns after that are handled by receive; only those still
+// in transit when the handler returns are lost.
 func (s *Server) serve(stream alsv3.AccessLogService_StreamAccessLogsServer, expired <-chan time.Time) (string, error) {
 	st := &streamState{server: s, peer: peerAddr(stream)}
 	msgs := make(chan *alsv3.StreamAccessLogsMessage)
 	recvErr := make(chan error, 1)
-	go receive(stream, msgs, recvErr)
+	stopped := make(chan struct{})
+	defer close(stopped)
+	go receive(stream, st, msgs, recvErr, stopped)
 	for {
 		select {
 		case msg := <-msgs:
@@ -103,9 +106,10 @@ func (s *Server) serve(stream alsv3.AccessLogService_StreamAccessLogsServer, exp
 	}
 }
 
-// receive forwards messages until Recv fails, which it does at the latest
-// once the handler has returned.
-func receive(stream alsv3.AccessLogService_StreamAccessLogsServer, msgs chan<- *alsv3.StreamAccessLogsMessage, errs chan<- error) {
+// receive forwards messages to serve until Recv fails, which it does at
+// the latest once the handler has returned. Once serve has stopped, it
+// handles the messages itself, so none that Recv returned goes uncounted.
+func receive(stream alsv3.AccessLogService_StreamAccessLogsServer, st *streamState, msgs chan<- *alsv3.StreamAccessLogsMessage, errs chan<- error, stopped <-chan struct{}) {
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
@@ -114,8 +118,8 @@ func receive(stream alsv3.AccessLogService_StreamAccessLogsServer, msgs chan<- *
 		}
 		select {
 		case msgs <- msg:
-		case <-stream.Context().Done():
-			return
+		case <-stopped:
+			st.handle(msg)
 		}
 	}
 }
