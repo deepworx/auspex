@@ -23,6 +23,7 @@ import (
 	"github.com/deepworx/auspex/internal/enrich"
 	"github.com/deepworx/auspex/internal/geoip"
 	"github.com/deepworx/auspex/internal/ingest"
+	"github.com/deepworx/auspex/internal/mapper"
 	"github.com/deepworx/auspex/internal/metrics"
 	"github.com/deepworx/auspex/internal/pipeline"
 	"github.com/deepworx/auspex/internal/sink"
@@ -75,6 +76,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	s := &Service{cfg: cfg, opts: opts}
 
 	registry := metrics.NewRegistry()
+	dropped := metrics.NewDropped(registry)
 
 	var err error
 	s.sink, err = sink.Open(cfg.ClickHouse)
@@ -94,7 +96,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 		alsOpts = append(alsOpts, grpc.Creds(s.alsTLS.Credentials()))
 	}
 	s.alsServer = grpc.NewServer(alsOpts...)
-	alsv3.RegisterAccessLogServiceServer(s.alsServer, ingest.New(cfg.Cluster, s.pipeline, enrichers, opts.Logger))
+	alsv3.RegisterAccessLogServiceServer(s.alsServer, ingest.New(cfg.Cluster, mapper.New(cfg.DynamicMetadata.FilterNamespaces), s.pipeline, enrichers, dropped, opts.Logger))
 
 	s.alsListener, err = net.Listen("tcp", cfg.ALS.ListenAddress)
 	if err != nil {
