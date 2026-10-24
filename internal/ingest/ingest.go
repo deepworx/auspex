@@ -11,6 +11,7 @@ import (
 	"net/netip"
 
 	alsv3 "github.com/envoyproxy/go-control-plane/envoy/service/accesslog/v3"
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc/peer"
 
 	"github.com/deepworx/auspex/internal/enrich"
@@ -32,15 +33,16 @@ type Server struct {
 	mapper    *mapper.Mapper
 	queue     Queue
 	enrichers []enrich.Enricher
+	received  prometheus.Counter
 	dropped   *metrics.Dropped
 	logger    *slog.Logger
 }
 
 // New returns an ALS server that tags rows with cluster and hands them to
 // queue after running enrichers in order. Entries the mapper rejects are
-// counted as invalid drops.
-func New(cluster string, m *mapper.Mapper, queue Queue, enrichers []enrich.Enricher, dropped *metrics.Dropped, logger *slog.Logger) *Server {
-	return &Server{cluster: cluster, mapper: m, queue: queue, enrichers: enrichers, dropped: dropped, logger: logger}
+// counted as invalid drops. Every entry counts as received.
+func New(cluster string, m *mapper.Mapper, queue Queue, enrichers []enrich.Enricher, received prometheus.Counter, dropped *metrics.Dropped, logger *slog.Logger) *Server {
+	return &Server{cluster: cluster, mapper: m, queue: queue, enrichers: enrichers, received: received, dropped: dropped, logger: logger}
 }
 
 // StreamAccessLogs receives until the client closes the stream.
@@ -95,6 +97,7 @@ func (st *streamState) start(id *alsv3.StreamAccessLogsMessage_Identifier) {
 }
 
 func (st *streamState) enqueue(r row.Row, err error) {
+	st.server.received.Inc()
 	if err != nil {
 		st.server.logger.Debug("dropping invalid entry", "error", err)
 		st.server.dropped.Add(metrics.DropInvalid, 1)

@@ -36,6 +36,24 @@ clickhouse:
 	}
 }
 
+func TestValidateAcceptsPipelineSettings(t *testing.T) {
+	t.Parallel()
+	code, stderr := validate(t, `
+cluster: test
+clickhouse:
+  url: https://clickhouse.example:8443
+pipeline:
+  queue_size: 1000
+  inserters: 4
+  flush_rows: 10000
+  flush_bytes: 4194304
+  flush_interval: 500ms
+`)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr)
+	}
+}
+
 func TestValidateRejectsInvalidConfig(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -99,6 +117,28 @@ kubernetes:
   pod_cidrs: [10.244.0.0/16, 10.244.0.0]
 `,
 			wantErr: `kubernetes.pod_cidrs: invalid CIDR "10.244.0.0"`,
+		},
+		{
+			name: "no inserters",
+			config: `
+cluster: test
+clickhouse:
+  url: https://clickhouse.example:8443
+pipeline:
+  inserters: 0
+`,
+			wantErr: "pipeline.inserters must be at least 1",
+		},
+		{
+			name: "unparsable flush interval",
+			config: `
+cluster: test
+clickhouse:
+  url: https://clickhouse.example:8443
+pipeline:
+  flush_interval: soon
+`,
+			wantErr: "cannot unmarshal !!str `soon` into time.Duration",
 		},
 	}
 	for _, tt := range tests {

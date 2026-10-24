@@ -22,6 +22,7 @@ type Config struct {
 	GeoIP           GeoIP           `yaml:"geoip"`
 	DynamicMetadata DynamicMetadata `yaml:"dynamic_metadata"`
 	Kubernetes      Kubernetes      `yaml:"kubernetes"`
+	Pipeline        Pipeline        `yaml:"pipeline"`
 }
 
 // Default returns the built-in defaults every config file is loaded over.
@@ -32,6 +33,7 @@ func Default() Config {
 		Admin:      defaultAdmin(),
 		GeoIP:      defaultGeoIP(),
 		Kubernetes: defaultKubernetes(),
+		Pipeline:   defaultPipeline(),
 	}
 }
 
@@ -71,6 +73,7 @@ func (c Config) Validate() error {
 	errs = append(errs, c.GeoIP.validate()...)
 	errs = append(errs, c.DynamicMetadata.validate()...)
 	errs = append(errs, c.Kubernetes.validate()...)
+	errs = append(errs, c.Pipeline.validate()...)
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("invalid config:\n%w", err)
 	}
