@@ -18,8 +18,10 @@ import (
 	"github.com/deepworx/auspex/internal/service"
 )
 
-// Epoch is the fake clock's start time.
-var Epoch = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+// Epoch is the fake clock's start time. It is recent: the table's TTL is
+// relative to the real time, and ClickHouse may drop parts with older
+// timestamps while a test still reads them.
+var Epoch = time.Now().UTC().Truncate(time.Second)
 
 // Harness is one Auspex instance assembled in-process for a test.
 type Harness struct {
