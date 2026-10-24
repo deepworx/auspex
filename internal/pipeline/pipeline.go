@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/utils/clock"
@@ -74,17 +75,44 @@ func (p *Pipeline) Enqueue(r *row.Row) {
 }
 
 // Run drains the queue with the inserter pool until ctx is cancelled, then
-// flushes what the queue and the batches hold.
+// flushes what the queue and the batches hold within the drain budget and
+// drops the remainder as shutdown. Enqueue must not be called once ctx is
+// cancelled.
 func (p *Pipeline) Run(ctx context.Context) error {
+	writeCtx, expire := context.WithCancel(context.WithoutCancel(ctx))
+	defer expire()
+	go p.expireAfterBudget(ctx, writeCtx, expire)
+
 	var wg sync.WaitGroup
 	for range p.cfg.Inserters {
-		wg.Go(func() { p.insert(ctx) })
+		wg.Go(func() { p.insert(ctx, writeCtx) })
 	}
 	wg.Wait()
+	p.dropQueued()
 	return nil
 }
 
-func (p *Pipeline) insert(ctx context.Context) {
+// expireAfterBudget cancels writes once the drain budget after ctx has
+// elapsed. The budget is wall-clock time, like the pod's termination grace
+// period it must fit into.
+func (p *Pipeline) expireAfterBudget(ctx, writeCtx context.Context, expire context.CancelFunc) {
+	select {
+	case <-ctx.Done():
+	case <-writeCtx.Done():
+		return
+	}
+	budget := time.NewTimer(p.cfg.DrainBudget)
+	defer budget.Stop()
+	select {
+	case <-budget.C:
+		expire()
+	case <-writeCtx.Done():
+	}
+}
+
+// insert batches until ctx is cancelled. Writes use writeCtx, so a batch in
+// flight at shutdown keeps its chance within the drain budget.
+func (p *Pipeline) insert(ctx, writeCtx context.Context) {
 	ticker := p.clock.NewTicker(p.cfg.FlushInterval)
 	defer ticker.Stop()
 
@@ -92,23 +120,39 @@ func (p *Pipeline) insert(ctx context.Context) {
 	for {
 		select {
 		case r := <-p.queue:
-			p.add(ctx, b, r)
+			p.add(writeCtx, b, r)
 		case <-ticker.C():
-			p.flush(ctx, b, TriggerInterval)
+			p.flush(writeCtx, b, TriggerInterval)
 		case <-ctx.Done():
-			p.drain(context.WithoutCancel(ctx), b)
+			p.drain(writeCtx, b)
 			return
 		}
 	}
 }
 
 func (p *Pipeline) drain(ctx context.Context, b *batch) {
-	for {
+	for ctx.Err() == nil {
 		select {
 		case r := <-p.queue:
 			p.add(ctx, b, r)
 		default:
 			p.flush(ctx, b, TriggerShutdown)
+			return
+		}
+	}
+	p.drop(b, metrics.DropShutdown)
+}
+
+// dropQueued drops what the inserters left in the queue after the budget.
+func (p *Pipeline) dropQueued() {
+	n := 0
+	for {
+		select {
+		case <-p.queue:
+			n++
+		default:
+			p.dropped.Add(metrics.DropShutdown, n)
+			p.metrics.inFlight.Sub(float64(n))
 			return
 		}
 	}
@@ -135,14 +179,24 @@ func (p *Pipeline) flush(ctx context.Context, b *batch, trigger string) {
 	p.metrics.batchRows.Observe(float64(n))
 	if err := p.writer.Write(ctx, b.rows); err != nil {
 		reason := metrics.DropSinkUnavailable
-		if errors.Is(err, ErrRejected) {
+		switch {
+		case ctx.Err() != nil:
+			reason = metrics.DropShutdown
+		case errors.Is(err, ErrRejected):
 			reason = metrics.DropSinkRejected
 		}
 		p.logger.Warn("dropping batch", "rows", n, "reason", reason, "error", err)
-		p.dropped.Add(reason, n)
-	} else {
-		p.metrics.inserted.Add(float64(n))
+		p.drop(b, reason)
+		return
 	}
+	p.metrics.inserted.Add(float64(n))
+	p.metrics.inFlight.Sub(float64(n))
+	b.reset()
+}
+
+func (p *Pipeline) drop(b *batch, reason string) {
+	n := len(b.rows)
+	p.dropped.Add(reason, n)
 	p.metrics.inFlight.Sub(float64(n))
 	b.reset()
 }

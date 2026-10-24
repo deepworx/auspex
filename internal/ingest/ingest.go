@@ -9,10 +9,13 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
+	"time"
 
 	alsv3 "github.com/envoyproxy/go-control-plane/envoy/service/accesslog/v3"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc/peer"
+	"k8s.io/utils/clock"
 
 	"github.com/deepworx/auspex/internal/enrich"
 	"github.com/deepworx/auspex/internal/mapper"
@@ -36,27 +39,84 @@ type Server struct {
 	received  prometheus.Counter
 	dropped   *metrics.Dropped
 	logger    *slog.Logger
+
+	clock        clock.Clock
+	maxAge       time.Duration
+	streams      *streamMetrics
+	closing      chan struct{}
+	closeStreams sync.Once
 }
 
 // New returns an ALS server that tags rows with cluster and hands them to
 // queue after running enrichers in order. Entries the mapper rejects are
-// counted as invalid drops. Every entry counts as received.
-func New(cluster string, m *mapper.Mapper, queue Queue, enrichers []enrich.Enricher, received prometheus.Counter, dropped *metrics.Dropped, logger *slog.Logger) *Server {
-	return &Server{cluster: cluster, mapper: m, queue: queue, enrichers: enrichers, received: received, dropped: dropped, logger: logger}
+// counted as invalid drops. Every entry counts as received. Each stream ends
+// with OK after maxAge ±20% on clk.
+func New(cluster string, m *mapper.Mapper, queue Queue, enrichers []enrich.Enricher, received prometheus.Counter, dropped *metrics.Dropped, clk clock.Clock, maxAge time.Duration, logger *slog.Logger, reg prometheus.Registerer) *Server {
+	return &Server{
+		cluster: cluster, mapper: m, queue: queue, enrichers: enrichers, received: received, dropped: dropped, logger: logger,
+		clock: clk, maxAge: maxAge, streams: newStreamMetrics(reg), closing: make(chan struct{}),
+	}
 }
 
-// StreamAccessLogs receives until the client closes the stream.
+// CloseStreams ends every open stream with OK, and every later one right
+// away.
+func (s *Server) CloseStreams() {
+	s.closeStreams.Do(func() { close(s.closing) })
+}
+
+// StreamAccessLogs receives until the client closes the stream, the stream
+// reaches its max age or the server closes streams.
 func (s *Server) StreamAccessLogs(stream alsv3.AccessLogService_StreamAccessLogsServer) error {
+	age := s.clock.NewTimer(jitteredAge(s.maxAge))
+	defer age.Stop()
+	s.streams.open.Inc()
+	reason, err := s.serve(stream, age.C())
+	s.streams.open.Dec()
+	s.streams.closes.WithLabelValues(reason).Inc()
+	if err != nil {
+		return err
+	}
+	return stream.SendAndClose(&alsv3.StreamAccessLogsResponse{})
+}
+
+// serve handles messages until the stream should end and returns why.
+// Messages still in transit when it ends are lost.
+func (s *Server) serve(stream alsv3.AccessLogService_StreamAccessLogsServer, expired <-chan time.Time) (string, error) {
 	st := &streamState{server: s, peer: peerAddr(stream)}
+	msgs := make(chan *alsv3.StreamAccessLogsMessage)
+	recvErr := make(chan error, 1)
+	go receive(stream, msgs, recvErr)
+	for {
+		select {
+		case msg := <-msgs:
+			st.handle(msg)
+		case err := <-recvErr:
+			if errors.Is(err, io.EOF) {
+				return CloseClient, nil
+			}
+			return CloseError, err
+		case <-expired:
+			return CloseMaxAge, nil
+		case <-s.closing:
+			return CloseShutdown, nil
+		}
+	}
+}
+
+// receive forwards messages until Recv fails, which it does at the latest
+// once the handler has returned.
+func receive(stream alsv3.AccessLogService_StreamAccessLogsServer, msgs chan<- *alsv3.StreamAccessLogsMessage, errs chan<- error) {
 	for {
 		msg, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return stream.SendAndClose(&alsv3.StreamAccessLogsResponse{})
-		}
 		if err != nil {
-			return err
+			errs <- err
+			return
 		}
-		st.handle(msg)
+		select {
+		case msgs <- msg:
+		case <-stream.Context().Done():
+			return
+		}
 	}
 }
 

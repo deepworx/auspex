@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,6 +42,7 @@ type Harness struct {
 
 	service *service.Service
 	proxy   *pausableProxy
+	lifecycle
 }
 
 // Option customises the harness before the service is built.
@@ -117,21 +117,14 @@ func New(t testing.TB, opts ...Option) *Harness {
 	h.service = svc
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- svc.Run(ctx) }()
+	h.cancel = cancel
+	h.done = make(chan error, 1)
+	go func() { h.done <- svc.Run(ctx) }()
 	t.Cleanup(func() {
 		proxy.setPaused(false)
 		proxy.setHolding(false)
 		proxy.setStopped(false)
-		cancel()
-		select {
-		case err := <-done:
-			if err != nil && !errors.Is(err, context.Canceled) {
-				t.Errorf("service stopped with error: %v", err)
-			}
-		case <-time.After(30 * time.Second):
-			t.Error("service did not stop within 30s")
-		}
+		h.Shutdown(t)
 	})
 	if s.kubeGate == nil {
 		h.AwaitReady(t)
