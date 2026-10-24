@@ -79,6 +79,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	s := &Service{cfg: cfg, opts: opts}
 
 	registry := metrics.NewRegistry()
+	received := metrics.NewReceived(registry)
 	dropped := metrics.NewDropped(registry)
 
 	client, err := kubernetesClient(opts.Kubernetes)
@@ -91,7 +92,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.pipeline = pipeline.New(pipeline.DefaultSettings, opts.Clock, s.sink, opts.Logger)
+	s.pipeline = pipeline.New(cfg.Pipeline, opts.Clock, s.sink, dropped, opts.Logger, registry)
 
 	s.geoip = geoip.New(cfg.GeoIP, opts.Clock, registry, opts.Logger)
 	enrichers := []enrich.Enricher{s.geoip, s.kubernetes}
@@ -104,7 +105,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 		alsOpts = append(alsOpts, grpc.Creds(s.alsTLS.Credentials()))
 	}
 	s.alsServer = grpc.NewServer(alsOpts...)
-	alsv3.RegisterAccessLogServiceServer(s.alsServer, ingest.New(cfg.Cluster, mapper.New(cfg.DynamicMetadata.FilterNamespaces), s.pipeline, enrichers, dropped, opts.Logger))
+	alsv3.RegisterAccessLogServiceServer(s.alsServer, ingest.New(cfg.Cluster, mapper.New(cfg.DynamicMetadata.FilterNamespaces), s.pipeline, enrichers, received, dropped, opts.Logger))
 
 	s.alsListener, err = net.Listen("tcp", cfg.ALS.ListenAddress)
 	if err != nil {
