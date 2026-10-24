@@ -9,6 +9,17 @@ Minimum schema version: 1
 ### Schema
 - None.
 
+## [0.2.0](https://github.com/deepworx/auspex/compare/v0.1.0...v0.2.0) (2026-10-24)
+
+Minimum schema version: 1
+
+### Schema
+- None.
+
+### Features
+
+* **release:** sign image and chart with cosign (DWX-387) ([1f4ecc6](https://github.com/deepworx/auspex/commit/1f4ecc624aeb595f0324756146ef741b7330dd87))
+
 ## 0.1.0 (2026-10-24)
 
 Minimum schema version: 1
