@@ -3,7 +3,6 @@ package e2e
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	datav3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/deepworx/auspex/internal/config"
 	"github.com/deepworx/auspex/internal/harness"
-	"github.com/deepworx/auspex/schema"
 )
 
 func TestClickHouseUsernameIsReadFromFile(t *testing.T) {
@@ -41,14 +39,8 @@ func TestRowsLandInTheConfiguredTable(t *testing.T) {
 	if err := ch.ApplySchema(db); err != nil {
 		t.Fatalf("apply schema: %v", err)
 	}
-	stmts, err := schema.Statements(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stmt := range stmts {
-		if err := ch.Exec(t.Context(), strings.ReplaceAll(stmt, "access_logs", table)); err != nil {
-			t.Fatalf("apply renamed schema: %v", err)
-		}
+	if err := ch.ApplySchemaAs(db, table); err != nil {
+		t.Fatalf("apply renamed schema: %v", err)
 	}
 	h := harness.New(t, harness.WithConfig(func(cfg *config.Config, _ string) {
 		cfg.ClickHouse.Database = db

@@ -229,11 +229,19 @@ func (c *ClickHouse) CreateDatabase(t testing.TB) string {
 // ApplySchema applies the shipped schema files to database, the way a
 // warehouse operator would.
 func (c *ClickHouse) ApplySchema(database string) error {
+	return c.ApplySchemaAs(database, "access_logs")
+}
+
+// ApplySchemaAs applies the shipped schema files to database with every
+// access_logs replaced by table, as the warehouse guide tells operators to do
+// for another table name.
+func (c *ClickHouse) ApplySchemaAs(database, table string) error {
 	stmts, err := schema.Statements(database)
 	if err != nil {
 		return err
 	}
 	for _, stmt := range stmts {
+		stmt = strings.ReplaceAll(stmt, "access_logs", table)
 		if err := c.conn.Exec(context.Background(), stmt); err != nil {
 			return fmt.Errorf("%w\nin statement:\n%s", err, firstLine(stmt))
 		}

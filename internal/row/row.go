@@ -1,6 +1,6 @@
 // Package row defines the Enriched Access Log as stored in the ClickHouse
-// table (clickhouse.table, by default access_logs). Every field maps to one column via its `ch` tag; the
-// sink inserts exactly these columns, by name.
+// table (clickhouse.table, by default access_logs). Every field maps to one
+// column via its `ch` tag; the sink inserts exactly these columns, by name.
 package row
 
 import (
