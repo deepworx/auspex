@@ -2,6 +2,8 @@
 
 Auspex receives access logs from Envoy and Envoy Gateway over the Access Log Service (ALS) gRPC protocol, enriches them with GeoIP/ASN and Kubernetes metadata, and writes them to ClickHouse for security analytics.
 
+Auspex is early software: deep worx runs it in production, but configuration and schema can still change between minor releases until 1.0.
+
 ## Install
 
 Each release publishes the image `ghcr.io/deepworx/auspex:<version>` and a Helm chart of the same version:
@@ -63,3 +65,11 @@ Signing records the certificate, including the repository name and the workflow 
 - [Warehouse](docs/warehouse.md): schema, retention, grants and upgrades
 - [Changelog](CHANGELOG.md), with the minimum schema version of each release
 - [Releasing](docs/releasing.md)
+
+## Contributing
+
+Issues are welcome; pull requests by arrangement. See [CONTRIBUTING.md](CONTRIBUTING.md), and report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)

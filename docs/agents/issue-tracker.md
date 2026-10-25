@@ -2,6 +2,8 @@
 
 Issues and specs for this repo live in Linear: team **deep worx** (`DWX`), scoped by the `auspex` label in the `Repo` label group. Use the Linear MCP tools (`mcp__plugin_linear_linear__*`).
 
+Linear is internal to deep worx. The public intake is GitHub Issues: `/triage` reads them with `gh issue list` / `gh issue view <number> --comments` and files a linked Linear issue for each accepted one.
+
 ## Conventions
 
 - **Create an issue**: `save_issue` with `team: "DWX"`, `labels: ["auspex", ...]`, `title`, and a Markdown `description`.
@@ -32,7 +34,7 @@ Every effort runs map → spec → tickets → implement inside **one Linear pro
 
 ## Pull requests as a triage surface
 
-**PRs as a request surface: no.** _(Set to `yes` if this repo treats external GitHub PRs as feature requests; `/triage` reads this flag.)_
+**PRs as a request surface: yes.** _(Set to `yes` if this repo treats external GitHub PRs as feature requests; `/triage` reads this flag.)_
 
 When set to `yes`, triage external PRs with `gh pr list` / `gh pr view <number> --comments` / `gh pr diff <number>`, keeping only `authorAssociation` of `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, or `NONE`, and file a linked Linear issue for any accepted request.
 

@@ -1,0 +1,36 @@
+name: Bug report
+description: Something in Auspex does not work as documented.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Steps, Helm values, or Envoy configuration that trigger it.
+    validations:
+      required: true
+  - type: input
+    id: auspex-version
+    attributes:
+      label: Auspex version
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Envoy or Envoy Gateway version, Kubernetes version, ClickHouse version and schema version.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant Auspex log output.
+      render: text
