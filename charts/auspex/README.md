@@ -45,6 +45,10 @@ keys itself and overrides them in `config`:
 | `als.tls.cert_file` / `key_file` | `/etc/auspex/als-tls/tls.crt` / `tls.key`, when `als.tls.mode` is not `none` |
 | `geoip.city_database` / `asn_database` | `/var/lib/auspex/geoip/<geoip.cityFile>` / `<geoip.asnFile>`, when GeoIP is set up |
 
+Auspex writes to `<config.clickhouse.database>.<config.clickhouse.table>`,
+by default `auspex.access_logs`. A different table name needs a matching copy
+of the schema; see the [warehouse operator guide](../../docs/warehouse.md#another-table-name).
+
 A change to `config` rolls the Deployment through the `checksum/config` pod
 annotation. Rendering fails without `config.cluster` or
 `clickhouse.existingSecret`.

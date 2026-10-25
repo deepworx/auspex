@@ -11,8 +11,10 @@ import (
 type ClickHouse struct {
 	// URL is the HTTPS endpoint of the ClickHouse HTTP interface.
 	URL string `yaml:"url"`
-	// Database holds the access_logs table.
+	// Database is the database that holds Table.
 	Database string `yaml:"database"`
+	// Table is the Distributed table Auspex inserts into.
+	Table    string `yaml:"table"`
 	Username string `yaml:"username"`
 	// UsernameFile, when set, holds the username and takes precedence over Username.
 	UsernameFile string `yaml:"username_file"`
@@ -27,7 +29,7 @@ type ClickHouse struct {
 }
 
 func defaultClickHouse() ClickHouse {
-	return ClickHouse{Database: "auspex", Username: "default", InsertTimeout: 20 * time.Second, Retries: 3}
+	return ClickHouse{Database: "auspex", Table: "access_logs", Username: "default", InsertTimeout: 20 * time.Second, Retries: 3}
 }
 
 func (c ClickHouse) validate() []error {
@@ -41,6 +43,9 @@ func (c ClickHouse) validate() []error {
 	}
 	if c.Database == "" {
 		errs = append(errs, errors.New("clickhouse.database must not be empty"))
+	}
+	if c.Table == "" {
+		errs = append(errs, errors.New("clickhouse.table must not be empty"))
 	}
 	if c.InsertTimeout <= 0 {
 		errs = append(errs, errors.New("clickhouse.insert_timeout must be positive"))

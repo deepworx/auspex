@@ -89,6 +89,16 @@ cluster: test
 			wantErr: "clickhouse.url is required",
 		},
 		{
+			name: "empty ClickHouse table",
+			config: `
+cluster: test
+clickhouse:
+  url: https://clickhouse.example:8443
+  table: ""
+`,
+			wantErr: "clickhouse.table must not be empty",
+		},
+		{
 			name: "unknown key",
 			config: `
 cluster: test

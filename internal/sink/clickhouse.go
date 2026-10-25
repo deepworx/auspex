@@ -26,16 +26,13 @@ import (
 	"github.com/deepworx/auspex/internal/row"
 )
 
-// Table is the fixed name of the Distributed table Auspex inserts into.
-const Table = "access_logs"
-
 // Backoff between attempts doubles from initialBackoff up to maxBackoff.
 const (
 	initialBackoff = time.Second
 	maxBackoff     = 30 * time.Second
 )
 
-// ClickHouse inserts batches into <database>.access_logs.
+// ClickHouse inserts batches into <database>.<table>.
 type ClickHouse struct {
 	conn   driver.Conn
 	table  string
@@ -79,7 +76,7 @@ func Open(cfg config.ClickHouse, clk clock.Clock, reg prometheus.Registerer) (*C
 	if err != nil {
 		return nil, fmt.Errorf("open ClickHouse: %w", err)
 	}
-	table := cfg.Database + "." + Table
+	table := cfg.Database + "." + cfg.Table
 	return &ClickHouse{
 		conn:    conn,
 		table:   table,

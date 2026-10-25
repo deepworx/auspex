@@ -9,6 +9,9 @@ config:
     # HTTPS endpoint of the ClickHouse HTTP interface. Required.
     url: ""
     # database: auspex
+    # Distributed table Auspex inserts into. A different name needs a matching
+    # copy of the schema files (see docs/warehouse.md).
+    # table: access_logs
 
 clickhouse:
   # Name of an existing Secret holding the ClickHouse credentials. Required.

@@ -15,6 +15,16 @@ Version 1 creates `auspex.access_logs_local` (`ReplicatedMergeTree`, the data) a
 
 If your database or cluster has a different name, replace `auspex.` and the first two `Distributed` arguments in your copy of the files before applying them.
 
+### Another table name
+
+Auspex inserts into `<clickhouse.database>.<clickhouse.table>`, by default `auspex.access_logs`. Set `clickhouse.table` to write somewhere else, e.g. to keep a test deployment apart from production in the same database. Auspex never creates the table, so apply a copy of the schema files with every `access_logs` replaced by your name. With `access_logs_test` that renames:
+
+- the `Distributed` table to `access_logs_test` (the value of `clickhouse.table`)
+- the local table to `access_logs_test_local`
+- the third `Distributed` argument to `'access_logs_test_local'`
+
+Apply later schema files to those tables the same way, and grant the Auspex user `INSERT` on both renamed tables (see [The Auspex user](#the-auspex-user)).
+
 ## Applying the schema
 
 Create the database once, on every node:
@@ -79,7 +89,7 @@ By default ClickHouse then recalculates TTL for existing parts (`materialize_ttl
 
 ## The Auspex user
 
-Auspex only inserts into `auspex.access_logs`. Give each Auspex deployment its own user with nothing but `INSERT`:
+Auspex only inserts into `auspex.access_logs` (or the table set in `clickhouse.table`). Give each Auspex deployment its own user with nothing but `INSERT`:
 
 <!-- recipe: grants -->
 ```sql
