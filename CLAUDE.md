@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues are tracked in Linear (team DWX, label `auspex`). Each effort (map → spec → tickets → implement) lives in its own project with `Planning` and `Delivery` milestones. See `docs/agents/issue-tracker.md`.
+Issues are tracked in deep worx's internal Linear (team DWX, label `auspex`); GitHub Issues is the public intake, triaged into Linear. Each effort (map → spec → tickets → implement) lives in its own project with `Planning` and `Delivery` milestones. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
