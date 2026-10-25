@@ -36,12 +36,14 @@ func TestConfigMapHoldsUserConfigWithMountedPaths(t *testing.T) {
 config:
   clickhouse:
     database: logs
+    table: access_logs_test
 `)
 	cfg := renderedConfig(t, m)
 
 	assertEqual(t, "cluster", cfg.Cluster, "test-cluster")
 	assertEqual(t, "clickhouse.url", cfg.ClickHouse.URL, "https://clickhouse.example.com:8443")
 	assertEqual(t, "clickhouse.database", cfg.ClickHouse.Database, "logs")
+	assertEqual(t, "clickhouse.table", cfg.ClickHouse.Table, "access_logs_test")
 	assertEqual(t, "clickhouse.username_file", cfg.ClickHouse.UsernameFile, "/etc/auspex/clickhouse/username")
 	assertEqual(t, "clickhouse.password_file", cfg.ClickHouse.PasswordFile, "/etc/auspex/clickhouse/password")
 	assertEqual(t, "clickhouse.ca_file", cfg.ClickHouse.CAFile, "")

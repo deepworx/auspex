@@ -11,9 +11,21 @@ The files assume:
 - a database `auspex` with the `Replicated` engine, created by you and **not** part of the files
 - a cluster `default`, which the `Distributed` table `auspex.access_logs` uses to reach the shards
 
-Version 1 creates `auspex.access_logs_local` (`ReplicatedMergeTree`, the data) and `auspex.access_logs` (`Distributed`, the table Auspex writes to and analysts query).
+Version 1 creates `auspex.access_logs_local` (`ReplicatedMergeTree`, the data) and `auspex.access_logs` (`Distributed`, the table Auspex writes to by default and analysts query).
 
 If your database or cluster has a different name, replace `auspex.` and the first two `Distributed` arguments in your copy of the files before applying them.
+
+### Another table name
+
+Auspex inserts into `<clickhouse.database>.<clickhouse.table>`, by default `auspex.access_logs`. Set `clickhouse.table` to write somewhere else, e.g. to keep a test deployment apart from production in the same database. Auspex never creates the table, so apply a copy of the schema files with every `access_logs` replaced by your name. With `access_logs_test` that renames:
+
+- the `Distributed` table to `access_logs_test` (the value of `clickhouse.table`)
+- the local table to `access_logs_test_local`
+- the third `Distributed` argument to `'access_logs_test_local'`
+
+Apply later schema files to those tables the same way. The storage policy, retention and grant statements below then name your tables instead of `access_logs` and `access_logs_local`.
+
+golang-migrate records the applied version in one `schema_migrations` table per database. If the renamed copy lives in the same database as another copy, give it its own version table, e.g. `x-migrations-table=access_logs_test_schema_migrations`, or golang-migrate treats it as already applied.
 
 ## Applying the schema
 
@@ -79,7 +91,7 @@ By default ClickHouse then recalculates TTL for existing parts (`materialize_ttl
 
 ## The Auspex user
 
-Auspex only inserts into `auspex.access_logs`. Give each Auspex deployment its own user with nothing but `INSERT`:
+Auspex only inserts into `auspex.access_logs` (or the table set in `clickhouse.table`). Give each Auspex deployment its own user with nothing but `INSERT`:
 
 <!-- recipe: grants -->
 ```sql
