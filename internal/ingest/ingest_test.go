@@ -11,14 +11,13 @@ import (
 	datav3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
 	alsv3 "github.com/envoyproxy/go-control-plane/envoy/service/accesslog/v3"
 	"github.com/prometheus/client_golang/prometheus"
-	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/deepworx/auspex/internal/enrichment"
 	"github.com/deepworx/auspex/internal/ingest"
-	"github.com/deepworx/auspex/internal/metrics"
+	"github.com/deepworx/auspex/internal/ledger"
 	"github.com/deepworx/auspex/internal/row"
 )
 
@@ -68,9 +67,9 @@ func (s *heldStream) SendAndClose(*alsv3.StreamAccessLogsResponse) error { retur
 
 func TestMessageReceivedAsStreamClosesIsEnqueued(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	received := metrics.NewReceived(reg)
+	entries := ledger.New(reg)
 	q := &queue{}
-	enriching := enrichment.New("test", nil, nil, received, metrics.NewDropped(reg), slog.New(slog.DiscardHandler))
+	enriching := enrichment.New("test", nil, nil, entries, slog.New(slog.DiscardHandler))
 	server := ingest.New(enriching, q, clocktesting.NewFakeClock(time.Now()), time.Hour, reg)
 	ctx, endRPC := context.WithCancel(t.Context())
 	stream := &heldStream{
@@ -98,11 +97,7 @@ func TestMessageReceivedAsStreamClosesIsEnqueued(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	var m dto.Metric
-	if err := received.Write(&m); err != nil {
-		t.Fatal(err)
-	}
-	if got := m.GetCounter().GetValue(); got != 1 {
+	if got := entries.Counts().Received; got != 1 {
 		t.Errorf("received = %v, want 1", got)
 	}
 }
