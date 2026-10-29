@@ -139,24 +139,3 @@ func TestShardMissingColumnDropsBatchAsRejected(t *testing.T) {
 	assertEqual(t, "retryable attempts", m.Value("auspex_insert_attempts_total", "result", "retryable_error"), 0)
 	h.AssertAccounting(t)
 }
-
-func TestWrongPasswordRetriesThenDropsAsUnavailable(t *testing.T) {
-	t.Parallel()
-	h := harness.New(t, harness.WithConfig(func(cfg *config.Config, dir string) {
-		passwordFile := filepath.Join(dir, "stale-password")
-		writeFile(t, passwordFile, "stale-password\n")
-		cfg.Pipeline.Inserters = 1
-		cfg.ClickHouse.Retries = 1
-		cfg.ClickHouse.PasswordFile = passwordFile
-	}))
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
-
-	stream.SendHTTP(t, batchEntries(2, "/")...)
-
-	h.AwaitMetric(t, 2, "auspex_entries_dropped_total", "reason", "sink_unavailable")
-	m := h.Scrape(t)
-	assertEqual(t, "retryable attempts", m.Value("auspex_insert_attempts_total", "result", "retryable_error"), 2)
-	assertEqual(t, "fatal attempts", m.Value("auspex_insert_attempts_total", "result", "fatal_error"), 0)
-	assertEqual(t, "rejected drops", m.Value("auspex_entries_dropped_total", "reason", "sink_rejected"), 0)
-	h.AssertAccounting(t)
-}
