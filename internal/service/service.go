@@ -24,10 +24,10 @@ import (
 	"github.com/deepworx/auspex/internal/admin"
 	"github.com/deepworx/auspex/internal/config"
 	"github.com/deepworx/auspex/internal/enrich"
+	"github.com/deepworx/auspex/internal/enrichment"
 	"github.com/deepworx/auspex/internal/geoip"
 	"github.com/deepworx/auspex/internal/ingest"
 	"github.com/deepworx/auspex/internal/k8s"
-	"github.com/deepworx/auspex/internal/mapper"
 	"github.com/deepworx/auspex/internal/metrics"
 	"github.com/deepworx/auspex/internal/pipeline"
 	"github.com/deepworx/auspex/internal/sink"
@@ -121,7 +121,8 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 		alsOpts = append(alsOpts, grpc.Creds(s.alsTLS.Credentials()))
 	}
 	s.alsServer = grpc.NewServer(alsOpts...)
-	s.ingest = ingest.New(cfg.Cluster, mapper.New(cfg.DynamicMetadata.FilterNamespaces), s.pipeline, enrichers, received, dropped, opts.Clock, cfg.ALS.MaxStreamAge, opts.Logger, registry)
+	enriching := enrichment.New(cfg.Cluster, cfg.DynamicMetadata.FilterNamespaces, enrichers, received, dropped, opts.Logger)
+	s.ingest = ingest.New(enriching, s.pipeline, opts.Clock, cfg.ALS.MaxStreamAge, registry)
 	alsv3.RegisterAccessLogServiceServer(s.alsServer, s.ingest)
 
 	s.alsListener, err = net.Listen("tcp", cfg.ALS.ListenAddress)

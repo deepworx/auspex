@@ -16,8 +16,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 	clocktesting "k8s.io/utils/clock/testing"
 
+	"github.com/deepworx/auspex/internal/enrichment"
 	"github.com/deepworx/auspex/internal/ingest"
-	"github.com/deepworx/auspex/internal/mapper"
 	"github.com/deepworx/auspex/internal/metrics"
 	"github.com/deepworx/auspex/internal/row"
 )
@@ -70,8 +70,8 @@ func TestMessageReceivedAsStreamClosesIsEnqueued(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	received := metrics.NewReceived(reg)
 	q := &queue{}
-	server := ingest.New("test", mapper.New(nil), q, nil, received, metrics.NewDropped(reg),
-		clocktesting.NewFakeClock(time.Now()), time.Hour, slog.New(slog.DiscardHandler), reg)
+	enriching := enrichment.New("test", nil, nil, received, metrics.NewDropped(reg), slog.New(slog.DiscardHandler))
+	server := ingest.New(enriching, q, clocktesting.NewFakeClock(time.Now()), time.Hour, reg)
 	ctx, endRPC := context.WithCancel(t.Context())
 	stream := &heldStream{
 		ctx:     ctx,

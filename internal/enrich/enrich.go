@@ -1,5 +1,5 @@
 // Package enrich defines how enrichers (Geo/ASN, Kubernetes) plug into
-// ingest. Each enricher lives in its own package and fills only its own
+// the Enrichment Stream. Each enricher lives in its own package and fills only its own
 // columns on a mapped row.
 package enrich
 

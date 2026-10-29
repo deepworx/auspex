@@ -16,6 +16,9 @@ _Avoid_: client, sender, agent
 Attaching metadata to an Access Log Entry that Envoy itself did not emit (location, network owner, Kubernetes workload).
 _Avoid_: decoration, annotation
 
+**Enrichment Stream**:
+The processing of one Log Source's stream into Enriched Access Logs: each Access Log Entry is mapped, dropped if invalid, and otherwise given Enrichment, tagged with the Log Source identifier from the stream's first message.
+
 **Client Address**:
 The address of the party that originated the request, as determined by the Log Source after trusted-proxy handling.
 _Avoid_: source IP, remote IP
