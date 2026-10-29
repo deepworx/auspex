@@ -16,24 +16,19 @@ const (
 
 const subsystem = "kubernetes"
 
-func newResolutions() *prometheus.CounterVec {
-	return prometheus.NewCounterVec(prometheus.CounterOpts{
+func newResolutions(reg prometheus.Registerer) *prometheus.CounterVec {
+	resolutions := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metrics.Namespace,
 		Subsystem: subsystem,
 		Name:      "resolutions_total",
 		Help:      "Workload resolutions of enriched rows by role and resulting kind.",
 	}, []string{"role", "kind"})
+	reg.MustRegister(resolutions)
+	return resolutions
 }
 
-func (e *Enricher) register(reg prometheus.Registerer) {
-	reg.MustRegister(e.resolutions)
-	for resource, informer := range map[string]cache.SharedIndexInformer{
-		"pods":        e.pods,
-		"nodes":       e.nodes,
-		"namespaces":  e.namespaces,
-		"replicasets": e.replicaSets,
-		"jobs":        e.jobs,
-	} {
+func registerInformers(reg prometheus.Registerer, byResource map[string]cache.SharedIndexInformer) {
+	for resource, informer := range byResource {
 		labels := prometheus.Labels{"resource": resource}
 		reg.MustRegister(
 			prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -51,7 +46,10 @@ func (e *Enricher) register(reg prometheus.Registerer) {
 			cacheObjects(resource, func() int { return len(informer.GetStore().ListKeys()) }),
 		)
 	}
-	reg.MustRegister(cacheObjects("pod_tombstones", e.history.tombstones))
+}
+
+func registerTombstones(reg prometheus.Registerer, d *Directory) {
+	reg.MustRegister(cacheObjects("pod_tombstones", d.history.tombstones))
 }
 
 func cacheObjects(resource string, count func() int) prometheus.GaugeFunc {
