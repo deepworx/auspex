@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
-	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/utils/clock"
 
@@ -34,15 +33,25 @@ const (
 
 // ClickHouse inserts batches into <database>.<table>.
 type ClickHouse struct {
-	conn   driver.Conn
-	table  string
-	insert string
+	warehouse warehouse
+	table     string
 	// columns caches the names and types of row.Columns, so an insert is a
 	// single request instead of a DESCRIBE plus the insert.
 	columns atomic.Pointer[[]clickhouse.ColumnNameAndType]
 	cfg     config.ClickHouse
 	clock   clock.Clock
 	metrics *sinkMetrics
+}
+
+// warehouse is what the sink needs from ClickHouse. driverWarehouse is the
+// production implementation; tests substitute a fake.
+type warehouse interface {
+	// describe returns the type of every column of the table by name.
+	describe(ctx context.Context) (map[string]string, error)
+	// send inserts rows as one batch with the given column types. Resending
+	// with the same token lets ClickHouse deduplicate a batch that landed.
+	send(ctx context.Context, token string, columns []clickhouse.ColumnNameAndType, rows []*row.Row) error
+	close() error
 }
 
 // Open prepares a connection pool. It does not contact the server, so an
@@ -76,27 +85,34 @@ func Open(cfg config.ClickHouse, clk clock.Clock, reg prometheus.Registerer) (*C
 	if err != nil {
 		return nil, fmt.Errorf("open ClickHouse: %w", err)
 	}
-	table := cfg.Database + "." + cfg.Table
-	return &ClickHouse{
-		conn:    conn,
-		table:   table,
-		insert:  fmt.Sprintf("INSERT INTO %s (%s)", table, strings.Join(row.Columns, ", ")),
-		cfg:     cfg,
-		clock:   clk,
-		metrics: newMetrics(reg),
-	}, nil
+	table := tableName(cfg)
+	return newClickHouse(driverWarehouse{
+		conn:   conn,
+		table:  table,
+		insert: fmt.Sprintf("INSERT INTO %s (%s)", table, strings.Join(row.Columns, ", ")),
+	}, cfg, clk, reg), nil
 }
+
+func newClickHouse(w warehouse, cfg config.ClickHouse, clk clock.Clock, reg prometheus.Registerer) *ClickHouse {
+	return &ClickHouse{
+		warehouse: w,
+		table:     tableName(cfg),
+		cfg:       cfg,
+		clock:     clk,
+		metrics:   newMetrics(reg),
+	}
+}
+
+func tableName(cfg config.ClickHouse) string { return cfg.Database + "." + cfg.Table }
 
 // Write inserts rows as one batch. A retryable failure resends the identical
 // batch with the same deduplication token up to the configured number of
 // retries. A non-retryable failure wraps pipeline.ErrRejected.
 func (c *ClickHouse) Write(ctx context.Context, rows []*row.Row) error {
-	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
-		"insert_deduplication_token": newToken(),
-	}))
+	token := newToken()
 	backoff := initialBackoff
 	for attempt := 0; ; attempt++ {
-		err := c.attempt(ctx, rows)
+		err := c.attempt(ctx, token, rows)
 		switch {
 		case err == nil:
 			c.metrics.attempts.WithLabelValues(resultOK).Inc()
@@ -120,7 +136,7 @@ func (c *ClickHouse) Write(ctx context.Context, rows []*row.Row) error {
 	}
 }
 
-func (c *ClickHouse) attempt(ctx context.Context, rows []*row.Row) error {
+func (c *ClickHouse) attempt(ctx context.Context, token string, rows []*row.Row) error {
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.InsertTimeout)
 	defer cancel()
 	start := time.Now()
@@ -130,19 +146,7 @@ func (c *ClickHouse) attempt(ctx context.Context, rows []*row.Row) error {
 	if err != nil {
 		return err
 	}
-	batch, err := c.conn.PrepareBatch(clickhouse.Context(ctx, clickhouse.WithColumnNamesAndTypes(columns)), c.insert)
-	if err != nil {
-		return fmt.Errorf("prepare batch: %w", err)
-	}
-	for _, r := range rows {
-		if err := batch.AppendStruct(r); err != nil {
-			return errors.Join(fmt.Errorf("append row: %w", err), batch.Abort())
-		}
-	}
-	if err := batch.Send(); err != nil {
-		return fmt.Errorf("send batch: %w", err)
-	}
-	return nil
+	return c.warehouse.send(ctx, token, columns, rows)
 }
 
 // columnTypes returns the table's types for row.Columns. It looks them up
@@ -151,24 +155,8 @@ func (c *ClickHouse) columnTypes(ctx context.Context) ([]clickhouse.ColumnNameAn
 	if cached := c.columns.Load(); cached != nil {
 		return *cached, nil
 	}
-	rows, err := c.conn.Query(ctx, "DESCRIBE TABLE "+c.table)
+	types, err := c.warehouse.describe(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("describe %s: %w", c.table, err)
-	}
-	defer rows.Close()
-	types := map[string]string{}
-	fields := make([]string, len(rows.Columns()))
-	dest := make([]any, len(fields))
-	for i := range fields {
-		dest[i] = &fields[i]
-	}
-	for rows.Next() {
-		if err := rows.Scan(dest...); err != nil {
-			return nil, fmt.Errorf("describe %s: %w", c.table, err)
-		}
-		types[fields[0]] = fields[1]
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("describe %s: %w", c.table, err)
 	}
 	columns := make([]clickhouse.ColumnNameAndType, len(row.Columns))
@@ -184,7 +172,7 @@ func (c *ClickHouse) columnTypes(ctx context.Context) ([]clickhouse.ColumnNameAn
 }
 
 // Close releases the connection pool.
-func (c *ClickHouse) Close() error { return c.conn.Close() }
+func (c *ClickHouse) Close() error { return c.warehouse.close() }
 
 func newToken() string {
 	var b [16]byte
