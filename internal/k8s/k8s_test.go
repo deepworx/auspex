@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
@@ -142,4 +143,62 @@ func resolutions(t *testing.T, reg *prometheus.Registry) map[[2]string]float64 {
 		}
 	}
 	return counts
+}
+
+// The pruner runs on the Directory's clock: once the retention has passed,
+// the next tick releases the tombstone and pod_tombstones drops to 0.
+func TestPrunerReleasesTombstonesAfterRetention(t *testing.T) {
+	t.Parallel()
+	clk := clocktesting.NewFakeClock(epoch)
+	cfg := config.Default().Kubernetes
+	cfg.TombstoneRetention = 5 * time.Minute
+	d := NewDirectory(cfg, clk)
+	reg := prometheus.NewRegistry()
+	newEnricher(d, reg)
+	frontend := labelledPod("shop", "frontend-0", "worker-1", "10.244.1.5", "frontend")
+	d.Upsert(frontend)
+	d.Delete(frontend)
+	if got := podTombstones(t, reg); got != 1 {
+		t.Fatalf("pod_tombstones after deletion = %v, want 1", got)
+	}
+
+	go d.pruneTombstones(t.Context())
+	await(t, "pruner ticker", clk.HasWaiters)
+	clk.Step(5 * time.Minute)
+
+	await(t, "pod_tombstones = 0", func() bool { return podTombstones(t, reg) == 0 })
+}
+
+// await gives the pruner goroutine time to react to the fake clock.
+func await(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func podTombstones(t *testing.T, reg *prometheus.Registry) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "auspex_kubernetes_cache_objects" {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "resource" && l.GetValue() == "pod_tombstones" {
+					return m.GetGauge().GetValue()
+				}
+			}
+		}
+	}
+	t.Fatal("pod_tombstones gauge not registered")
+	return 0
 }

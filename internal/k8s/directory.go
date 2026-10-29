@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"context"
 	"net/netip"
 	"sync"
 	"time"
@@ -37,7 +38,7 @@ type Workload struct {
 // the workload behind it. Lookups are in-memory and never block.
 type Directory struct {
 	podCIDRs      []netip.Prefix
-	clock         clock.PassiveClock
+	clock         clock.WithTicker
 	trimPod       cache.TransformFunc
 	trimNamespace cache.TransformFunc
 
@@ -53,9 +54,9 @@ type Directory struct {
 }
 
 // NewDirectory returns an empty Directory. An address inside one of the pod
-// CIDRs that matches no pod or node resolves to `unresolved`. clk ages
-// tombstones.
-func NewDirectory(cfg config.Kubernetes, clk clock.PassiveClock) *Directory {
+// CIDRs that matches no pod or node resolves to `unresolved`. clk ages and
+// prunes tombstones.
+func NewDirectory(cfg config.Kubernetes, clk clock.WithTicker) *Directory {
 	d := &Directory{
 		podCIDRs:      cfg.PodPrefixes(),
 		clock:         clk,
@@ -126,6 +127,21 @@ func (d *Directory) storeOf(obj any) cache.Store {
 		return d.jobs
 	}
 	return nil
+}
+
+// pruneTombstones releases expired tombstones every pruneInterval until ctx
+// is done. Expired tombstones never resolve; pruning only frees them.
+func (d *Directory) pruneTombstones(ctx context.Context) {
+	ticker := d.clock.NewTicker(pruneInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C():
+			d.history.prune()
+		}
+	}
 }
 
 // Resolve looks up the workload at addr. start is the entry's start time; a

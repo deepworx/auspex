@@ -2,28 +2,23 @@ package k8s
 
 import (
 	"context"
-	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
-	"k8s.io/utils/clock"
 )
 
-// informerFeed feeds a Directory from informers on the API server and
-// prunes its tombstones.
+// informerFeed feeds a Directory from informers on the API server.
 type informerFeed struct {
 	directory *Directory
 	factory   informers.SharedInformerFactory
 	synced    []cache.InformerSynced
-	clock     clock.WithTicker
-	pruner    sync.WaitGroup
 }
 
-func newInformerFeed(client kubernetes.Interface, d *Directory, clk clock.WithTicker, reg prometheus.Registerer) *informerFeed {
+func newInformerFeed(client kubernetes.Interface, d *Directory, reg prometheus.Registerer) *informerFeed {
 	factory := informers.NewSharedInformerFactory(client, 0)
-	f := &informerFeed{directory: d, factory: factory, clock: clk}
+	f := &informerFeed{directory: d, factory: factory}
 	byResource := map[string]cache.SharedIndexInformer{
 		"pods":        factory.Core().V1().Pods().Informer(),
 		"nodes":       factory.Core().V1().Nodes().Informer(),
@@ -57,26 +52,9 @@ func (f *informerFeed) feed(informer cache.SharedIndexInformer) cache.InformerSy
 	return registration.HasSynced
 }
 
-func (f *informerFeed) start(ctx context.Context) {
-	f.factory.Start(ctx.Done())
-	f.pruner.Go(func() {
-		ticker := f.clock.NewTicker(pruneInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C():
-				f.directory.history.prune()
-			}
-		}
-	})
-}
+func (f *informerFeed) start(ctx context.Context) { f.factory.Start(ctx.Done()) }
 
-func (f *informerFeed) shutdown() {
-	f.factory.Shutdown()
-	f.pruner.Wait()
-}
+func (f *informerFeed) shutdown() { f.factory.Shutdown() }
 
 func (f *informerFeed) hasSynced() bool {
 	for _, synced := range f.synced {

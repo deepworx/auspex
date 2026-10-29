@@ -5,6 +5,7 @@ package k8s
 
 import (
 	"context"
+	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/client-go/kubernetes"
@@ -21,14 +22,15 @@ type Enricher struct {
 	directory   *Directory
 	feed        *informerFeed
 	resolutions *prometheus.CounterVec
+	pruner      sync.WaitGroup
 }
 
 // New prepares the informers and registers the metrics. The informers start
-// with Start. clk ages tombstones.
+// with Start. clk ages and prunes tombstones.
 func New(client kubernetes.Interface, cfg config.Kubernetes, clk clock.WithTicker, reg prometheus.Registerer) *Enricher {
 	d := NewDirectory(cfg, clk)
 	e := newEnricher(d, reg)
-	e.feed = newInformerFeed(client, d, clk, reg)
+	e.feed = newInformerFeed(client, d, reg)
 	return e
 }
 
@@ -37,12 +39,19 @@ func newEnricher(d *Directory, reg prometheus.Registerer) *Enricher {
 	return &Enricher{directory: d, resolutions: newResolutions(reg)}
 }
 
-// Start runs the informers and the tombstone pruner until ctx is done.
-func (e *Enricher) Start(ctx context.Context) { e.feed.start(ctx) }
+// Start runs the informers and the Directory's tombstone pruner until ctx is
+// done.
+func (e *Enricher) Start(ctx context.Context) {
+	e.feed.start(ctx)
+	e.pruner.Go(func() { e.directory.pruneTombstones(ctx) })
+}
 
 // Shutdown waits for the informers and the pruner to stop after Start's ctx
 // is done.
-func (e *Enricher) Shutdown() { e.feed.shutdown() }
+func (e *Enricher) Shutdown() {
+	e.feed.shutdown()
+	e.pruner.Wait()
+}
 
 // Synced reports whether every informer's initial list has reached the
 // Directory.
