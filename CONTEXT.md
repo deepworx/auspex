@@ -42,3 +42,11 @@ _Avoid_: workload (on its own), controller, app
 **Enriched Access Log**:
 An Access Log Entry after Enrichment, in the shape stored for analytics.
 _Avoid_: event, document
+
+**ALS Front-End**:
+The endpoint Log Sources stream Access Log Entries to over gRPC (plaintext or TLS). It ends each stream with OK at its max age or at shutdown, and cuts off streams whose handling does not end in time.
+_Avoid_: ALS server, gRPC server
+
+**Drain Budget**:
+The time shutdown may take, counted from its start: stopping the ALS Front-End and inserting what is queued must fit into it; what is left afterwards is dropped.
+_Avoid_: grace period, shutdown timeout

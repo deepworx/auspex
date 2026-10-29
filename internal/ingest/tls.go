@@ -25,9 +25,9 @@ import (
 // cert and key written one after the other) before the pair is reloaded.
 const reloadDelay = 200 * time.Millisecond
 
-// TLS serves the ALS server certificate from PEM files and reloads it when
-// the files change. A failed reload keeps the last good pair.
-type TLS struct {
+// reloadingCert serves the ALS server certificate from PEM files and reloads
+// it when the files change. A failed reload keeps the last good pair.
+type reloadingCert struct {
 	certFile string
 	keyFile  string
 	logger   *slog.Logger
@@ -40,11 +40,11 @@ type TLS struct {
 	reloadFailures    prometheus.Counter
 }
 
-// NewTLS loads the certificate and key and starts watching their
+// newReloadingCert loads the certificate and key and starts watching their
 // directories. Watching the directories, not the files, also catches the
 // symlink swap a Kubernetes Secret volume performs. Run consumes the events.
-func NewTLS(cfg config.ALSTLS, reg prometheus.Registerer, logger *slog.Logger) (*TLS, error) {
-	t := &TLS{
+func newReloadingCert(cfg config.ALSTLS, reg prometheus.Registerer, logger *slog.Logger) (*reloadingCert, error) {
+	t := &reloadingCert{
 		certFile: cfg.CertFile,
 		keyFile:  cfg.KeyFile,
 		logger:   logger,
@@ -79,7 +79,7 @@ func NewTLS(cfg config.ALSTLS, reg prometheus.Registerer, logger *slog.Logger) (
 
 // Credentials returns server-only TLS credentials serving the current
 // certificate and counting failed handshakes.
-func (t *TLS) Credentials() credentials.TransportCredentials {
+func (t *reloadingCert) Credentials() credentials.TransportCredentials {
 	return countingCredentials{
 		TransportCredentials: credentials.NewTLS(&tls.Config{
 			MinVersion: tls.VersionTLS12,
@@ -92,7 +92,7 @@ func (t *TLS) Credentials() credentials.TransportCredentials {
 }
 
 // Run reloads the pair after file changes until ctx is cancelled.
-func (t *TLS) Run(ctx context.Context) error {
+func (t *reloadingCert) Run(ctx context.Context) error {
 	defer t.watcher.Close()
 	var settled <-chan time.Time
 	for {
@@ -119,14 +119,14 @@ func (t *TLS) Run(ctx context.Context) error {
 	}
 }
 
-// Close stops watching. Run closes the watcher itself; Close is for a TLS
-// whose Run never starts.
-func (t *TLS) Close() error { return t.watcher.Close() }
+// Close stops watching. Run closes the watcher itself; Close is for a
+// reloadingCert whose Run never starts.
+func (t *reloadingCert) Close() error { return t.watcher.Close() }
 
 // load swaps in the pair from disk unless the files are unchanged since the
 // last attempt, so unrelated events in the directories never count as
 // failures.
-func (t *TLS) load() error {
+func (t *reloadingCert) load() error {
 	certPEM, err := os.ReadFile(t.certFile)
 	if err != nil {
 		return err

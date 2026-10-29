@@ -27,11 +27,10 @@ func (blockingWriter) Write(ctx context.Context, _ []*row.Row) error {
 type fixture struct {
 	pipeline *pipeline.Pipeline
 	registry *prometheus.Registry
-	cancel   context.CancelFunc
 	done     chan struct{}
 }
 
-func start(t *testing.T, budget time.Duration) *fixture {
+func start(t *testing.T) *fixture {
 	t.Helper()
 	cfg := config.Pipeline{
 		QueueSize:     10,
@@ -39,44 +38,52 @@ func start(t *testing.T, budget time.Duration) *fixture {
 		FlushRows:     1,
 		FlushBytes:    1 << 20,
 		FlushInterval: time.Hour,
-		DrainBudget:   budget,
 	}
 	reg := prometheus.NewRegistry()
 	clk := clocktesting.NewFakeClock(time.Now())
 	p := pipeline.New(cfg, clk, blockingWriter{}, metrics.NewDropped(reg), slog.New(slog.DiscardHandler), reg)
-	ctx, cancel := context.WithCancel(t.Context())
-	f := &fixture{pipeline: p, registry: reg, cancel: cancel, done: make(chan struct{})}
-	go func() { _ = p.Run(ctx); close(f.done) }()
+	f := &fixture{pipeline: p, registry: reg, done: make(chan struct{})}
+	go func() { _ = p.Run(t.Context()); close(f.done) }()
 	t.Cleanup(func() {
-		cancel()
-		p.Close()
+		p.Close(expired())
 		<-f.done
 	})
 	return f
 }
 
-func TestDrainBudgetStartsWhenShutdownStarts(t *testing.T) {
-	const budget = 200 * time.Millisecond
-	f := start(t, budget)
+func expired() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+func TestCloseDrainsUntilTheBudgetEnds(t *testing.T) {
+	f := start(t)
 	r := row.New()
 	f.pipeline.Enqueue(&r)
+	budget, endBudget := context.WithCancel(t.Context())
 
-	f.cancel()
-	awaitValue(t, f.registry, 1, "auspex_entries_dropped_total", "shutdown")
-
-	f.pipeline.Close()
+	f.pipeline.Close(budget)
 	select {
 	case <-f.done:
-	case <-time.After(budget):
-		t.Fatal("Run did not return right after Close once the budget had elapsed")
+		t.Fatal("Run returned while a write was in flight within the budget")
+	case <-time.After(100 * time.Millisecond):
 	}
+	assertValue(t, f.registry, 0, "auspex_entries_dropped_total", "shutdown")
+
+	endBudget()
+	select {
+	case <-f.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return once the budget ended")
+	}
+	assertValue(t, f.registry, 1, "auspex_entries_dropped_total", "shutdown")
 	assertValue(t, f.registry, 0, "auspex_entries_in_flight", "")
 }
 
 func TestEnqueueAfterCloseCountsAsShutdown(t *testing.T) {
-	f := start(t, time.Second)
-	f.cancel()
-	f.pipeline.Close()
+	f := start(t)
+	f.pipeline.Close(expired())
 	<-f.done
 
 	r := row.New()
