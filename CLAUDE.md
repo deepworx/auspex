@@ -1,3 +1,7 @@
+## Commits
+
+Every commit needs a DCO sign-off: commit with `git commit -s`. The DCO check blocks pull requests with unsigned commits, merge commits included. Pass this on to subagents that commit. See `CONTRIBUTING.md`.
+
 ## Agent skills
 
 ### Issue tracker
