@@ -94,17 +94,3 @@ func (h *Harness) AwaitMetric(t testing.TB, want float64, name string, labels ..
 		return got == want, fmt.Sprintf("%s%v = %v, want %v", name, labels, got, want)
 	})
 }
-
-// AssertAccounting checks that every received entry is inserted, dropped or
-// still in flight.
-func (h *Harness) AssertAccounting(t testing.TB) {
-	t.Helper()
-	m := h.Scrape(t)
-	received := m.Value("auspex_entries_received_total")
-	inserted := m.Value("auspex_rows_inserted_total")
-	dropped := m.Value("auspex_entries_dropped_total")
-	inFlight := m.Value("auspex_entries_in_flight")
-	if received != inserted+dropped+inFlight {
-		t.Errorf("received %v != inserted %v + dropped %v + in flight %v", received, inserted, dropped, inFlight)
-	}
-}

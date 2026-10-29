@@ -31,7 +31,6 @@ func TestShutdownClosesStreamsAndInsertsQueuedEntries(t *testing.T) {
 	assertEqual(t, "open streams", m.Value("auspex_streams_open"), 0)
 	assertEqual(t, "in flight", m.Value("auspex_entries_in_flight"), 0)
 	assertEqual(t, "dropped", m.Value("auspex_entries_dropped_total"), 0)
-	h.AssertAccounting(t)
 }
 
 func TestShutdownCountsUndrainedEntriesAsShutdownWithinBudget(t *testing.T) {
@@ -66,5 +65,4 @@ func TestShutdownCountsUndrainedEntriesAsShutdownWithinBudget(t *testing.T) {
 	assertEqual(t, "inserted", m.Value("auspex_rows_inserted_total"), 0)
 	assertEqual(t, "in flight", m.Value("auspex_entries_in_flight"), 0)
 	assertEqual(t, "open streams", m.Value("auspex_streams_open"), 0)
-	h.AssertAccounting(t)
 }

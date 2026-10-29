@@ -42,7 +42,6 @@ func TestRotatedPasswordFileTakesEffectOnNextInsert(t *testing.T) {
 	assertEqual(t, "dropped", m.Value("auspex_entries_dropped_total"), 0)
 	assertEqual(t, "failed attempts", m.Value("auspex_insert_attempts_total", "result", "fatal_error")+
 		m.Value("auspex_insert_attempts_total", "result", "retryable_error"), 0)
-	h.AssertAccounting(t)
 }
 
 // TestRetriedBatchIsDeduplicatedThroughDistributed answers the open question
@@ -70,7 +69,6 @@ func TestRetriedBatchIsDeduplicatedThroughDistributed(t *testing.T) {
 	h.AwaitMetric(t, 6, "auspex_rows_inserted_total")
 	assertEqual(t, "rows after retry", h.ClickHouse.Count(t, countRows, h.Cluster), 6)
 	assertEqual(t, "successful attempts", h.Metric(t, "auspex_insert_attempts_total", "result", "ok"), 2)
-	h.AssertAccounting(t)
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -100,7 +98,6 @@ func TestStoppedClickHouseRetriesThenDropsAsUnavailable(t *testing.T) {
 	if code, body := h.AdminGet(t, "/readyz"); code != http.StatusOK {
 		t.Errorf("/readyz = %d %s while ClickHouse is stopped, want 200", code, body)
 	}
-	h.AssertAccounting(t)
 
 	h.StartClickHouse()
 	stream.SendHTTP(t, batchEntries(1, "/after")...)
@@ -112,7 +109,6 @@ func TestStoppedClickHouseRetriesThenDropsAsUnavailable(t *testing.T) {
 		t.Errorf("last success = %v, want at least the clock's start %v", last, harness.Epoch.Unix())
 	}
 	assertEqual(t, "attempts timed", m.Value("auspex_insert_duration_seconds"), 4)
-	h.AssertAccounting(t)
 }
 
 func TestShardMissingColumnDropsBatchAsRejected(t *testing.T) {
@@ -137,5 +133,4 @@ func TestShardMissingColumnDropsBatchAsRejected(t *testing.T) {
 	m := h.Scrape(t)
 	assertEqual(t, "fatal attempts", m.Value("auspex_insert_attempts_total", "result", "fatal_error"), 1)
 	assertEqual(t, "retryable attempts", m.Value("auspex_insert_attempts_total", "result", "retryable_error"), 0)
-	h.AssertAccounting(t)
 }

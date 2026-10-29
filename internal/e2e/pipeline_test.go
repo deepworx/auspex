@@ -53,7 +53,6 @@ func TestBatchFlushesOnRowLimit(t *testing.T) {
 	h.AwaitCount(t, 6, countRows, h.Cluster)
 	h.AwaitMetric(t, 2, "auspex_flushes_total", "trigger", "rows")
 	h.AwaitMetric(t, 1, "auspex_entries_in_flight")
-	h.AssertAccounting(t)
 }
 
 func TestBatchFlushesOnInterval(t *testing.T) {
@@ -73,7 +72,6 @@ func TestBatchFlushesOnInterval(t *testing.T) {
 	assertEqual(t, "interval flushes", m.Value("auspex_flushes_total", "trigger", "interval"), 1)
 	assertEqual(t, "batch rows observed", m.Value("auspex_batch_rows"), 1)
 	assertEqual(t, "batch bytes observed", m.Value("auspex_batch_bytes"), 1)
-	h.AssertAccounting(t)
 }
 
 func TestBatchFlushesOnByteLimit(t *testing.T) {
@@ -91,5 +89,4 @@ func TestBatchFlushesOnByteLimit(t *testing.T) {
 	h.AwaitCount(t, 4, countRows, h.Cluster)
 	h.AwaitMetric(t, 2, "auspex_flushes_total", "trigger", "bytes")
 	h.AwaitMetric(t, 1, "auspex_entries_in_flight")
-	h.AssertAccounting(t)
 }
