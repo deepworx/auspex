@@ -15,7 +15,7 @@ import (
 	"k8s.io/utils/clock"
 
 	"github.com/deepworx/auspex/internal/config"
-	"github.com/deepworx/auspex/internal/metrics"
+	"github.com/deepworx/auspex/internal/ledger"
 	"github.com/deepworx/auspex/internal/row"
 )
 
@@ -44,7 +44,7 @@ type Pipeline struct {
 	writer  Writer
 	logger  *slog.Logger
 	queue   chan *row.Row
-	dropped *metrics.Dropped
+	ledger  *ledger.Ledger
 	metrics *pipelineMetrics
 
 	// mu orders Enqueue before Close, so no row reaches the queue once the
@@ -54,16 +54,16 @@ type Pipeline struct {
 	closing chan struct{}
 }
 
-// New returns a pipeline writing to writer and registers its metrics.
-// Entries it loses are counted in dropped.
-func New(cfg config.Pipeline, clk clock.WithTicker, writer Writer, dropped *metrics.Dropped, logger *slog.Logger, reg prometheus.Registerer) *Pipeline {
+// New returns a pipeline writing to writer and registers its metrics. It
+// records in entries every row it inserts or drops.
+func New(cfg config.Pipeline, clk clock.WithTicker, writer Writer, entries *ledger.Ledger, logger *slog.Logger, reg prometheus.Registerer) *Pipeline {
 	p := &Pipeline{
 		cfg:     cfg,
 		clock:   clk,
 		writer:  writer,
 		logger:  logger,
 		queue:   make(chan *row.Row, cfg.QueueSize),
-		dropped: dropped,
+		ledger:  entries,
 		closing: make(chan struct{}),
 	}
 	p.metrics = newMetrics(reg, cfg.QueueSize, func() int { return len(p.queue) })
@@ -76,15 +76,13 @@ func (p *Pipeline) Enqueue(r *row.Row) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.closed {
-		p.dropped.Add(metrics.DropShutdown, 1)
+		p.ledger.Drop(ledger.Shutdown, 1)
 		return
 	}
-	p.metrics.inFlight.Inc()
 	select {
 	case p.queue <- r:
 	default:
-		p.metrics.inFlight.Dec()
-		p.dropped.Add(metrics.DropQueueFull, 1)
+		p.ledger.Drop(ledger.QueueFull, 1)
 	}
 }
 
@@ -166,7 +164,7 @@ func (p *Pipeline) drain(ctx context.Context, b *batch) {
 			return
 		}
 	}
-	p.drop(b, metrics.DropShutdown)
+	p.drop(b, ledger.Shutdown)
 }
 
 // dropQueued drops what the inserters left in the queue after the budget.
@@ -177,8 +175,7 @@ func (p *Pipeline) dropQueued() {
 		case <-p.queue:
 			n++
 		default:
-			p.dropped.Add(metrics.DropShutdown, n)
-			p.metrics.inFlight.Sub(float64(n))
+			p.ledger.Drop(ledger.Shutdown, n)
 			return
 		}
 	}
@@ -202,33 +199,30 @@ func (p *Pipeline) flush(ctx context.Context, b *batch, trigger string) {
 		return
 	}
 	if ctx.Err() != nil {
-		p.drop(b, metrics.DropShutdown)
+		p.drop(b, ledger.Shutdown)
 		return
 	}
 	p.metrics.flushes.WithLabelValues(trigger).Inc()
 	p.metrics.batchRows.Observe(float64(n))
 	p.metrics.batchBytes.Observe(float64(b.bytes))
 	if err := p.writer.Write(ctx, b.rows); err != nil {
-		reason := metrics.DropSinkUnavailable
+		reason := ledger.SinkUnavailable
 		switch {
 		case ctx.Err() != nil:
-			reason = metrics.DropShutdown
+			reason = ledger.Shutdown
 		case errors.Is(err, ErrRejected):
-			reason = metrics.DropSinkRejected
+			reason = ledger.SinkRejected
 		}
-		p.logger.Warn("dropping batch", "rows", n, "reason", reason, "error", err)
+		p.logger.Warn("dropping batch", "rows", n, "reason", reason.String(), "error", err)
 		p.drop(b, reason)
 		return
 	}
-	p.metrics.inserted.Add(float64(n))
-	p.metrics.inFlight.Sub(float64(n))
+	p.ledger.Insert(n)
 	b.reset()
 }
 
-func (p *Pipeline) drop(b *batch, reason string) {
-	n := len(b.rows)
-	p.dropped.Add(reason, n)
-	p.metrics.inFlight.Sub(float64(n))
+func (p *Pipeline) drop(b *batch, reason ledger.Reason) {
+	p.ledger.Drop(reason, len(b.rows))
 	b.reset()
 }
 

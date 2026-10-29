@@ -12,7 +12,6 @@ import (
 	datav3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
 	alsv3 "github.com/envoyproxy/go-control-plane/envoy/service/accesslog/v3"
 	"github.com/prometheus/client_golang/prometheus"
-	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -20,7 +19,7 @@ import (
 
 	"github.com/deepworx/auspex/internal/enrich"
 	"github.com/deepworx/auspex/internal/enrichment"
-	"github.com/deepworx/auspex/internal/metrics"
+	"github.com/deepworx/auspex/internal/ledger"
 	"github.com/deepworx/auspex/internal/row"
 )
 
@@ -28,41 +27,16 @@ const cluster = "test-cluster"
 
 var start = time.Date(2026, 3, 4, 5, 6, 7, 891_000_000, time.UTC)
 
-// enriching is an Enrichment under test with its accounting metrics.
+// enriching is an Enrichment under test with its Entry Ledger.
 type enriching struct {
 	*enrichment.Enrichment
-	received prometheus.Counter
-	registry *prometheus.Registry
+	ledger *ledger.Ledger
 }
 
 func newEnrichment(metadataNamespaces []string, enrichers ...enrich.Enricher) enriching {
-	reg := prometheus.NewRegistry()
-	received := metrics.NewReceived(reg)
-	e := enrichment.New(cluster, metadataNamespaces, enrichers, received, metrics.NewDropped(reg), slog.New(slog.DiscardHandler))
-	return enriching{Enrichment: e, received: received, registry: reg}
-}
-
-// droppedInvalid returns auspex_entries_dropped_total{reason="invalid"}.
-func (e enriching) droppedInvalid(t *testing.T) float64 {
-	t.Helper()
-	families, err := e.registry.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range families {
-		if f.GetName() != "auspex_entries_dropped_total" {
-			continue
-		}
-		for _, m := range f.GetMetric() {
-			for _, l := range m.GetLabel() {
-				if l.GetName() == "reason" && l.GetValue() == metrics.DropInvalid {
-					return m.GetCounter().GetValue()
-				}
-			}
-		}
-	}
-	t.Fatal(`auspex_entries_dropped_total{reason="invalid"} is not registered`)
-	return 0
+	entries := ledger.New(prometheus.NewRegistry())
+	e := enrichment.New(cluster, metadataNamespaces, enrichers, entries, slog.New(slog.DiscardHandler))
+	return enriching{Enrichment: e, ledger: entries}
 }
 
 // enrichAll runs msgs through one Enrichment Stream from peer.
@@ -454,15 +428,9 @@ func TestEveryEntryCountsAsReceivedAndInvalidOnesAsDropped(t *testing.T) {
 	if len(rows) != 2 {
 		t.Errorf("got %d rows, want 2", len(rows))
 	}
-	var received dto.Metric
-	if err := e.received.Write(&received); err != nil {
-		t.Fatal(err)
-	}
-	if got := received.GetCounter().GetValue(); got != 4 {
-		t.Errorf("received = %v, want 4", got)
-	}
-	if got := e.droppedInvalid(t); got != 2 {
-		t.Errorf("dropped invalid = %v, want 2", got)
+	want := ledger.Counts{Received: 4, Dropped: map[ledger.Reason]int{ledger.Invalid: 2}, InFlight: 2}
+	if got := e.ledger.Counts(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Counts() = %+v, want %+v", got, want)
 	}
 }
 

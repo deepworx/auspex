@@ -28,6 +28,7 @@ import (
 	"github.com/deepworx/auspex/internal/geoip"
 	"github.com/deepworx/auspex/internal/ingest"
 	"github.com/deepworx/auspex/internal/k8s"
+	"github.com/deepworx/auspex/internal/ledger"
 	"github.com/deepworx/auspex/internal/metrics"
 	"github.com/deepworx/auspex/internal/pipeline"
 	"github.com/deepworx/auspex/internal/sink"
@@ -92,8 +93,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 
 	registry := metrics.NewRegistry()
 	s.registry = registry
-	received := metrics.NewReceived(registry)
-	dropped := metrics.NewDropped(registry)
+	entries := ledger.New(registry)
 
 	client, err := kubernetesClient(opts.Kubernetes)
 	if err != nil {
@@ -105,7 +105,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.pipeline = pipeline.New(cfg.Pipeline, opts.Clock, s.sink, dropped, opts.Logger, registry)
+	s.pipeline = pipeline.New(cfg.Pipeline, opts.Clock, s.sink, entries, opts.Logger, registry)
 
 	s.geoip = geoip.New(cfg.GeoIP, opts.Clock, registry, opts.Logger)
 	enrichers := []enrich.Enricher{s.geoip, s.kubernetes}
@@ -121,7 +121,7 @@ func New(cfg config.Config, opts Options) (*Service, error) {
 		alsOpts = append(alsOpts, grpc.Creds(s.alsTLS.Credentials()))
 	}
 	s.alsServer = grpc.NewServer(alsOpts...)
-	enriching := enrichment.New(cfg.Cluster, cfg.DynamicMetadata.FilterNamespaces, enrichers, received, dropped, opts.Logger)
+	enriching := enrichment.New(cfg.Cluster, cfg.DynamicMetadata.FilterNamespaces, enrichers, entries, opts.Logger)
 	s.ingest = ingest.New(enriching, s.pipeline, opts.Clock, cfg.ALS.MaxStreamAge, registry)
 	alsv3.RegisterAccessLogServiceServer(s.alsServer, s.ingest)
 

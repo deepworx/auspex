@@ -19,6 +19,10 @@ _Avoid_: decoration, annotation
 **Enrichment Stream**:
 The processing of one Log Source's stream into Enriched Access Logs: each Access Log Entry is mapped, dropped if invalid, and otherwise given Enrichment, tagged with the Log Source identifier from the stream's first message.
 
+**Entry Ledger**:
+The account of every Access Log Entry from being received until it is inserted into the warehouse or dropped for a reason; an entry received but neither inserted nor dropped yet is in flight.
+_Avoid_: accounting, counters
+
 **Client Address**:
 The address of the party that originated the request, as determined by the Log Source after trusted-proxy handling.
 _Avoid_: source IP, remote IP
