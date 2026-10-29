@@ -158,8 +158,8 @@ func (s *Service) Run(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
 	s.kubernetes.Start(ctx)
 	defer s.kubernetes.Shutdown()
-	pipelineDone := make(chan error, 1)
-	go func() { pipelineDone <- s.pipeline.Run(ctx) }()
+	pipelineDone := make(chan struct{})
+	go func() { s.pipeline.Run(); close(pipelineDone) }()
 
 	g.Go(s.als.Serve)
 	g.Go(func() error {
@@ -182,7 +182,7 @@ func (s *Service) Run(ctx context.Context) error {
 // shutdown turns readiness false, stops the ALS Front-End, which ends the
 // streams with OK, and drains the pipeline, all within the Drain Budget
 // counted from here. Finally the admin port closes.
-func (s *Service) shutdown(ctx context.Context, pipelineDone <-chan error) error {
+func (s *Service) shutdown(ctx context.Context, pipelineDone <-chan struct{}) error {
 	budget, cancelBudget := s.deadline(ctx, s.cfg.Pipeline.DrainBudget)
 	defer cancelBudget()
 	s.shuttingDown.Store(true)
@@ -192,11 +192,11 @@ func (s *Service) shutdown(ctx context.Context, pipelineDone <-chan error) error
 	s.als.Stop(alsStop)
 
 	s.pipeline.Close(budget)
-	pipelineErr := <-pipelineDone
+	<-pipelineDone
 
 	adminStop, cancelAdminStop := s.deadline(ctx, adminStopTimeout)
 	defer cancelAdminStop()
-	return errors.Join(pipelineErr, s.adminServer.Shutdown(adminStop))
+	return s.adminServer.Shutdown(adminStop)
 }
 
 // deadline returns a context that ends with parent or after d on the

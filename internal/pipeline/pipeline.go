@@ -89,10 +89,9 @@ func (p *Pipeline) Enqueue(r *row.Row) {
 
 // Run drains the queue with the inserter pool until Close, then flushes
 // what the queue and the batches hold until the drain budget ends and drops
-// the remainder as shutdown. Writes inherit ctx's values but not its
-// cancellation.
-func (p *Pipeline) Run(ctx context.Context) error {
-	writeCtx, expire := context.WithCancel(context.WithoutCancel(ctx))
+// the remainder as shutdown.
+func (p *Pipeline) Run() {
+	writeCtx, expire := context.WithCancel(context.Background())
 	defer expire()
 	go p.expireWithBudget(writeCtx, expire)
 
@@ -102,7 +101,6 @@ func (p *Pipeline) Run(ctx context.Context) error {
 	}
 	wg.Wait()
 	p.dropQueued()
-	return nil
 }
 
 // Close stops accepting rows and lets Run drain until budget ends. Rows

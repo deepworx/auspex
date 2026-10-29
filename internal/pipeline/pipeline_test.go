@@ -52,7 +52,7 @@ func start(t *testing.T, cfg config.Pipeline, w pipeline.Writer) *fixture {
 	clk := clocktesting.NewFakeClock(time.Now())
 	p := pipeline.New(cfg, clk, w, entries, slog.New(slog.DiscardHandler), reg)
 	f := &fixture{pipeline: p, ledger: entries, done: make(chan struct{})}
-	go func() { _ = p.Run(t.Context()); close(f.done) }()
+	go func() { p.Run(); close(f.done) }()
 	t.Cleanup(func() {
 		p.Close(expired())
 		<-f.done
