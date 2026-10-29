@@ -2,139 +2,210 @@ package pipeline_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	dto "github.com/prometheus/client_model/go"
 	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/deepworx/auspex/internal/config"
-	"github.com/deepworx/auspex/internal/metrics"
+	"github.com/deepworx/auspex/internal/ledger"
 	"github.com/deepworx/auspex/internal/pipeline"
 	"github.com/deepworx/auspex/internal/row"
 )
 
-// blockingWriter holds every write until its context ends.
-type blockingWriter struct{}
+// writerFunc writes like the function it is.
+type writerFunc func(ctx context.Context) error
 
-func (blockingWriter) Write(ctx context.Context, _ []*row.Row) error {
+func (w writerFunc) Write(ctx context.Context, _ []*row.Row) error { return w(ctx) }
+
+// blocking holds every write until its context ends.
+func blocking(ctx context.Context) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
 
-type fixture struct {
-	pipeline *pipeline.Pipeline
-	registry *prometheus.Registry
-	cancel   context.CancelFunc
-	done     chan struct{}
-}
-
-func start(t *testing.T, budget time.Duration) *fixture {
-	t.Helper()
-	cfg := config.Pipeline{
+func defaultConfig() config.Pipeline {
+	return config.Pipeline{
 		QueueSize:     10,
 		Inserters:     1,
 		FlushRows:     1,
 		FlushBytes:    1 << 20,
 		FlushInterval: time.Hour,
-		DrainBudget:   budget,
 	}
+}
+
+type fixture struct {
+	pipeline *pipeline.Pipeline
+	ledger   *ledger.Ledger
+	done     chan struct{}
+}
+
+func start(t *testing.T, cfg config.Pipeline, w pipeline.Writer) *fixture {
+	t.Helper()
 	reg := prometheus.NewRegistry()
+	entries := ledger.New(reg)
 	clk := clocktesting.NewFakeClock(time.Now())
-	p := pipeline.New(cfg, clk, blockingWriter{}, metrics.NewDropped(reg), slog.New(slog.DiscardHandler), reg)
-	ctx, cancel := context.WithCancel(t.Context())
-	f := &fixture{pipeline: p, registry: reg, cancel: cancel, done: make(chan struct{})}
-	go func() { _ = p.Run(ctx); close(f.done) }()
+	p := pipeline.New(cfg, clk, w, entries, slog.New(slog.DiscardHandler), reg)
+	f := &fixture{pipeline: p, ledger: entries, done: make(chan struct{})}
+	go func() { p.Run(); close(f.done) }()
 	t.Cleanup(func() {
-		cancel()
-		p.Close()
+		p.Close(expired())
 		<-f.done
 	})
 	return f
 }
 
-func TestDrainBudgetStartsWhenShutdownStarts(t *testing.T) {
-	const budget = 200 * time.Millisecond
-	f := start(t, budget)
-	r := row.New()
-	f.pipeline.Enqueue(&r)
+func expired() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
 
-	f.cancel()
-	awaitValue(t, f.registry, 1, "auspex_entries_dropped_total", "shutdown")
-
-	f.pipeline.Close()
-	select {
-	case <-f.done:
-	case <-time.After(budget):
-		t.Fatal("Run did not return right after Close once the budget had elapsed")
+// enqueue receives n entries, as the Enrichment Stream does, and enqueues
+// them.
+func (f *fixture) enqueue(n int) {
+	f.ledger.Receive(n)
+	for range n {
+		r := row.New()
+		f.pipeline.Enqueue(&r)
 	}
-	assertValue(t, f.registry, 0, "auspex_entries_in_flight", "")
 }
 
-func TestEnqueueAfterCloseCountsAsShutdown(t *testing.T) {
-	f := start(t, time.Second)
-	f.cancel()
-	f.pipeline.Close()
-	<-f.done
-
-	r := row.New()
-	f.pipeline.Enqueue(&r)
-
-	assertValue(t, f.registry, 1, "auspex_entries_dropped_total", "shutdown")
-	assertValue(t, f.registry, 0, "auspex_entries_in_flight", "")
-}
-
-func awaitValue(t *testing.T, reg prometheus.Gatherer, want float64, name, reason string) {
+func (f *fixture) awaitCounts(t *testing.T, want ledger.Counts) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for value(t, reg, name, reason) != want {
+	for got := f.ledger.Counts(); !reflect.DeepEqual(got, want); got = f.ledger.Counts() {
 		if time.Now().After(deadline) {
-			t.Fatalf("%s{reason=%q} = %v, want %v", name, reason, value(t, reg, name, reason), want)
+			t.Fatalf("Counts() = %+v, want %+v", got, want)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-func assertValue(t *testing.T, reg prometheus.Gatherer, want float64, name, reason string) {
-	t.Helper()
-	if got := value(t, reg, name, reason); got != want {
-		t.Errorf("%s{reason=%q} = %v, want %v", name, reason, got, want)
+func TestWriteOutcomesMapToLedgerTransitions(t *testing.T) {
+	cases := []struct {
+		name     string
+		write    writerFunc
+		shutdown bool
+		want     ledger.Counts
+	}{
+		{
+			name:  "success inserts",
+			write: func(context.Context) error { return nil },
+			want:  ledger.Counts{Received: 1, Inserted: 1},
+		},
+		{
+			name:  "rejection drops as sink_rejected",
+			write: func(context.Context) error { return fmt.Errorf("code 27: %w", pipeline.ErrRejected) },
+			want:  ledger.Counts{Received: 1, Dropped: map[ledger.Reason]int{ledger.SinkRejected: 1}},
+		},
+		{
+			name:  "other errors drop as sink_unavailable",
+			write: func(context.Context) error { return errors.New("connection refused") },
+			want:  ledger.Counts{Received: 1, Dropped: map[ledger.Reason]int{ledger.SinkUnavailable: 1}},
+		},
+		{
+			name: "any error after the drain budget drops as shutdown",
+			write: func(ctx context.Context) error {
+				<-ctx.Done()
+				return fmt.Errorf("code 27: %w", pipeline.ErrRejected)
+			},
+			shutdown: true,
+			want:     ledger.Counts{Received: 1, Dropped: map[ledger.Reason]int{ledger.Shutdown: 1}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := start(t, defaultConfig(), tc.write)
+
+			f.enqueue(1)
+			if tc.shutdown {
+				f.pipeline.Close(expired())
+			}
+
+			f.awaitCounts(t, tc.want)
+		})
 	}
 }
 
-// value reads a counter or gauge, selecting the series by its reason label
-// when reason is set.
-func value(t *testing.T, reg prometheus.Gatherer, name, reason string) float64 {
-	t.Helper()
-	families, err := reg.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, family := range families {
-		if family.GetName() != name {
-			continue
+func TestFullQueueDropsNewestWithoutBlocking(t *testing.T) {
+	t.Parallel()
+	const queueSize, sent = 5, 20
+	cfg := defaultConfig()
+	cfg.QueueSize = queueSize
+	release := make(chan struct{})
+	f := start(t, cfg, writerFunc(func(ctx context.Context) error {
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		for _, m := range family.GetMetric() {
-			if reason != "" && !hasReason(m.GetLabel(), reason) {
-				continue
-			}
-			if c := m.GetCounter(); c != nil {
-				return c.GetValue()
-			}
-			return m.GetGauge().GetValue()
-		}
+	}))
+
+	enqueued := make(chan struct{})
+	go func() { f.enqueue(sent); close(enqueued) }()
+	select {
+	case <-enqueued:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Enqueue blocked while the writer is stuck")
 	}
-	t.Fatalf("metric %s not found", name)
-	return 0
+
+	// At most one entry sits in the inserter's batch, stuck in the write.
+	full := f.ledger.Counts().Dropped[ledger.QueueFull]
+	if full < sent-queueSize-1 || full > sent-queueSize {
+		t.Errorf("queue_full drops = %d, want %d or %d", full, sent-queueSize-1, sent-queueSize)
+	}
+
+	close(release)
+	f.awaitCounts(t, ledger.Counts{
+		Received: sent,
+		Inserted: sent - full,
+		Dropped:  map[ledger.Reason]int{ledger.QueueFull: full},
+	})
 }
 
-func hasReason(labels []*dto.LabelPair, reason string) bool {
-	for _, l := range labels {
-		if l.GetName() == "reason" && l.GetValue() == reason {
-			return true
-		}
+func TestCloseDrainsUntilTheBudgetEnds(t *testing.T) {
+	t.Parallel()
+	f := start(t, defaultConfig(), writerFunc(blocking))
+	f.enqueue(1)
+	budget, endBudget := context.WithCancel(t.Context())
+
+	f.pipeline.Close(budget)
+	select {
+	case <-f.done:
+		t.Fatal("Run returned while a write was in flight within the budget")
+	case <-time.After(100 * time.Millisecond):
 	}
-	return false
+	if got := f.ledger.Counts(); got.InFlight != 1 {
+		t.Errorf("Counts() = %+v within the budget, want 1 in flight", got)
+	}
+
+	endBudget()
+	select {
+	case <-f.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return once the budget ended")
+	}
+	f.awaitCounts(t, ledger.Counts{Received: 1, Dropped: map[ledger.Reason]int{ledger.Shutdown: 1}})
+}
+
+func TestEnqueueAfterCloseCountsAsShutdown(t *testing.T) {
+	t.Parallel()
+	f := start(t, defaultConfig(), writerFunc(blocking))
+	f.pipeline.Close(expired())
+	<-f.done
+
+	f.enqueue(1)
+
+	want := ledger.Counts{Received: 1, Dropped: map[ledger.Reason]int{ledger.Shutdown: 1}}
+	if got := f.ledger.Counts(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Counts() = %+v, want %+v", got, want)
+	}
 }

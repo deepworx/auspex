@@ -9,13 +9,12 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/utils/clock"
 
 	"github.com/deepworx/auspex/internal/config"
-	"github.com/deepworx/auspex/internal/metrics"
+	"github.com/deepworx/auspex/internal/ledger"
 	"github.com/deepworx/auspex/internal/row"
 )
 
@@ -44,7 +43,7 @@ type Pipeline struct {
 	writer  Writer
 	logger  *slog.Logger
 	queue   chan *row.Row
-	dropped *metrics.Dropped
+	ledger  *ledger.Ledger
 	metrics *pipelineMetrics
 
 	// mu orders Enqueue before Close, so no row reaches the queue once the
@@ -52,18 +51,20 @@ type Pipeline struct {
 	mu      sync.RWMutex
 	closed  bool
 	closing chan struct{}
+	// budget ends the drain. Close sets it before closing closing.
+	budget context.Context
 }
 
-// New returns a pipeline writing to writer and registers its metrics.
-// Entries it loses are counted in dropped.
-func New(cfg config.Pipeline, clk clock.WithTicker, writer Writer, dropped *metrics.Dropped, logger *slog.Logger, reg prometheus.Registerer) *Pipeline {
+// New returns a pipeline writing to writer and registers its metrics. It
+// records in entries every row it inserts or drops.
+func New(cfg config.Pipeline, clk clock.WithTicker, writer Writer, entries *ledger.Ledger, logger *slog.Logger, reg prometheus.Registerer) *Pipeline {
 	p := &Pipeline{
 		cfg:     cfg,
 		clock:   clk,
 		writer:  writer,
 		logger:  logger,
 		queue:   make(chan *row.Row, cfg.QueueSize),
-		dropped: dropped,
+		ledger:  entries,
 		closing: make(chan struct{}),
 	}
 	p.metrics = newMetrics(reg, cfg.QueueSize, func() int { return len(p.queue) })
@@ -76,26 +77,23 @@ func (p *Pipeline) Enqueue(r *row.Row) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.closed {
-		p.dropped.Add(metrics.DropShutdown, 1)
+		p.ledger.Drop(ledger.Shutdown, 1)
 		return
 	}
-	p.metrics.inFlight.Inc()
 	select {
 	case p.queue <- r:
 	default:
-		p.metrics.inFlight.Dec()
-		p.dropped.Add(metrics.DropQueueFull, 1)
+		p.ledger.Drop(ledger.QueueFull, 1)
 	}
 }
 
 // Run drains the queue with the inserter pool until Close, then flushes
-// what the queue and the batches hold and drops the remainder as shutdown.
-// Cancelling ctx marks the start of shutdown: the drain budget counts from
-// then, so the time until Close is spent from the same budget.
-func (p *Pipeline) Run(ctx context.Context) error {
-	writeCtx, expire := context.WithCancel(context.WithoutCancel(ctx))
+// what the queue and the batches hold until the drain budget ends and drops
+// the remainder as shutdown.
+func (p *Pipeline) Run() {
+	writeCtx, expire := context.WithCancel(context.Background())
 	defer expire()
-	go p.expireAfterBudget(ctx, writeCtx, expire)
+	go p.expireWithBudget(writeCtx, expire)
 
 	var wg sync.WaitGroup
 	for range p.cfg.Inserters {
@@ -103,34 +101,29 @@ func (p *Pipeline) Run(ctx context.Context) error {
 	}
 	wg.Wait()
 	p.dropQueued()
-	return nil
 }
 
-// Close stops accepting rows and lets Run drain and return. Rows enqueued
-// afterwards are dropped as shutdown.
-func (p *Pipeline) Close() {
+// Close stops accepting rows and lets Run drain until budget ends. Rows
+// still unwritten then, or enqueued afterwards, are dropped as shutdown.
+func (p *Pipeline) Close(budget context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.closed {
 		p.closed = true
+		p.budget = budget
 		close(p.closing)
 	}
 }
 
-// expireAfterBudget cancels writes once the drain budget after the start of
-// shutdown has elapsed. The budget is wall-clock time, like the pod's
-// termination grace period it must fit into.
-func (p *Pipeline) expireAfterBudget(ctx, writeCtx context.Context, expire context.CancelFunc) {
+// expireWithBudget cancels writes once the drain budget ends.
+func (p *Pipeline) expireWithBudget(writeCtx context.Context, expire context.CancelFunc) {
 	select {
-	case <-ctx.Done():
 	case <-p.closing:
 	case <-writeCtx.Done():
 		return
 	}
-	budget := time.NewTimer(p.cfg.DrainBudget)
-	defer budget.Stop()
 	select {
-	case <-budget.C:
+	case <-p.budget.Done():
 		expire()
 	case <-writeCtx.Done():
 	}
@@ -166,7 +159,7 @@ func (p *Pipeline) drain(ctx context.Context, b *batch) {
 			return
 		}
 	}
-	p.drop(b, metrics.DropShutdown)
+	p.drop(b, ledger.Shutdown)
 }
 
 // dropQueued drops what the inserters left in the queue after the budget.
@@ -177,8 +170,7 @@ func (p *Pipeline) dropQueued() {
 		case <-p.queue:
 			n++
 		default:
-			p.dropped.Add(metrics.DropShutdown, n)
-			p.metrics.inFlight.Sub(float64(n))
+			p.ledger.Drop(ledger.Shutdown, n)
 			return
 		}
 	}
@@ -202,33 +194,30 @@ func (p *Pipeline) flush(ctx context.Context, b *batch, trigger string) {
 		return
 	}
 	if ctx.Err() != nil {
-		p.drop(b, metrics.DropShutdown)
+		p.drop(b, ledger.Shutdown)
 		return
 	}
 	p.metrics.flushes.WithLabelValues(trigger).Inc()
 	p.metrics.batchRows.Observe(float64(n))
 	p.metrics.batchBytes.Observe(float64(b.bytes))
 	if err := p.writer.Write(ctx, b.rows); err != nil {
-		reason := metrics.DropSinkUnavailable
+		reason := ledger.SinkUnavailable
 		switch {
 		case ctx.Err() != nil:
-			reason = metrics.DropShutdown
+			reason = ledger.Shutdown
 		case errors.Is(err, ErrRejected):
-			reason = metrics.DropSinkRejected
+			reason = ledger.SinkRejected
 		}
-		p.logger.Warn("dropping batch", "rows", n, "reason", reason, "error", err)
+		p.logger.Warn("dropping batch", "rows", n, "reason", reason.String(), "error", err)
 		p.drop(b, reason)
 		return
 	}
-	p.metrics.inserted.Add(float64(n))
-	p.metrics.inFlight.Sub(float64(n))
+	p.ledger.Insert(n)
 	b.reset()
 }
 
-func (p *Pipeline) drop(b *batch, reason string) {
-	n := len(b.rows)
-	p.dropped.Add(reason, n)
-	p.metrics.inFlight.Sub(float64(n))
+func (p *Pipeline) drop(b *batch, reason ledger.Reason) {
+	p.ledger.Drop(reason, len(b.rows))
 	b.reset()
 }
 

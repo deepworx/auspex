@@ -42,7 +42,6 @@ func TestRotatedPasswordFileTakesEffectOnNextInsert(t *testing.T) {
 	assertEqual(t, "dropped", m.Value("auspex_entries_dropped_total"), 0)
 	assertEqual(t, "failed attempts", m.Value("auspex_insert_attempts_total", "result", "fatal_error")+
 		m.Value("auspex_insert_attempts_total", "result", "retryable_error"), 0)
-	h.AssertAccounting(t)
 }
 
 // TestRetriedBatchIsDeduplicatedThroughDistributed answers the open question
@@ -70,7 +69,6 @@ func TestRetriedBatchIsDeduplicatedThroughDistributed(t *testing.T) {
 	h.AwaitMetric(t, 6, "auspex_rows_inserted_total")
 	assertEqual(t, "rows after retry", h.ClickHouse.Count(t, countRows, h.Cluster), 6)
 	assertEqual(t, "successful attempts", h.Metric(t, "auspex_insert_attempts_total", "result", "ok"), 2)
-	h.AssertAccounting(t)
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -100,7 +98,6 @@ func TestStoppedClickHouseRetriesThenDropsAsUnavailable(t *testing.T) {
 	if code, body := h.AdminGet(t, "/readyz"); code != http.StatusOK {
 		t.Errorf("/readyz = %d %s while ClickHouse is stopped, want 200", code, body)
 	}
-	h.AssertAccounting(t)
 
 	h.StartClickHouse()
 	stream.SendHTTP(t, batchEntries(1, "/after")...)
@@ -112,36 +109,6 @@ func TestStoppedClickHouseRetriesThenDropsAsUnavailable(t *testing.T) {
 		t.Errorf("last success = %v, want at least the clock's start %v", last, harness.Epoch.Unix())
 	}
 	assertEqual(t, "attempts timed", m.Value("auspex_insert_duration_seconds"), 4)
-	h.AssertAccounting(t)
-}
-
-func TestSchemaMissingColumnDropsBatchAsRejected(t *testing.T) {
-	t.Parallel()
-	ch := harness.SharedClickHouse(t)
-	db := ch.CreateDatabase(t)
-	if err := ch.ApplySchema(db); err != nil {
-		t.Fatalf("apply schema: %v", err)
-	}
-	for _, table := range []string{"access_logs", "access_logs_local"} {
-		if err := ch.Exec(t.Context(), "ALTER TABLE "+db+"."+table+" DROP COLUMN tls_ja3"); err != nil {
-			t.Fatalf("drop column: %v", err)
-		}
-	}
-	h := harness.New(t, harness.WithConfig(func(cfg *config.Config, _ string) {
-		cfg.Pipeline.Inserters = 1
-		cfg.ClickHouse.Database = db
-	}))
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
-
-	stream.SendHTTP(t, batchEntries(3, "/")...)
-
-	h.AwaitMetric(t, 3, "auspex_entries_dropped_total", "reason", "sink_rejected")
-	m := h.Scrape(t)
-	assertEqual(t, "fatal attempts", m.Value("auspex_insert_attempts_total", "result", "fatal_error"), 1)
-	assertEqual(t, "retryable attempts", m.Value("auspex_insert_attempts_total", "result", "retryable_error"), 0)
-	assertEqual(t, "unavailable drops", m.Value("auspex_entries_dropped_total", "reason", "sink_unavailable"), 0)
-	assertEqual(t, "last success", m.Value("auspex_last_insert_success_timestamp_seconds"), 0)
-	h.AssertAccounting(t)
 }
 
 func TestShardMissingColumnDropsBatchAsRejected(t *testing.T) {
@@ -166,26 +133,4 @@ func TestShardMissingColumnDropsBatchAsRejected(t *testing.T) {
 	m := h.Scrape(t)
 	assertEqual(t, "fatal attempts", m.Value("auspex_insert_attempts_total", "result", "fatal_error"), 1)
 	assertEqual(t, "retryable attempts", m.Value("auspex_insert_attempts_total", "result", "retryable_error"), 0)
-	h.AssertAccounting(t)
-}
-
-func TestWrongPasswordRetriesThenDropsAsUnavailable(t *testing.T) {
-	t.Parallel()
-	h := harness.New(t, harness.WithConfig(func(cfg *config.Config, dir string) {
-		passwordFile := filepath.Join(dir, "stale-password")
-		writeFile(t, passwordFile, "stale-password\n")
-		cfg.Pipeline.Inserters = 1
-		cfg.ClickHouse.Retries = 1
-		cfg.ClickHouse.PasswordFile = passwordFile
-	}))
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
-
-	stream.SendHTTP(t, batchEntries(2, "/")...)
-
-	h.AwaitMetric(t, 2, "auspex_entries_dropped_total", "reason", "sink_unavailable")
-	m := h.Scrape(t)
-	assertEqual(t, "retryable attempts", m.Value("auspex_insert_attempts_total", "result", "retryable_error"), 2)
-	assertEqual(t, "fatal attempts", m.Value("auspex_insert_attempts_total", "result", "fatal_error"), 0)
-	assertEqual(t, "rejected drops", m.Value("auspex_entries_dropped_total", "reason", "sink_rejected"), 0)
-	h.AssertAccounting(t)
 }

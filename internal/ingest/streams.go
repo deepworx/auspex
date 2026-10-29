@@ -42,8 +42,8 @@ func newStreamMetrics(reg prometheus.Registerer) *streamMetrics {
 	return m
 }
 
-// MaxJitteredAge is the longest a stream lives for maxAge.
-func MaxJitteredAge(maxAge time.Duration) time.Duration {
+// maxJitteredAge is the longest a stream lives for maxAge.
+func maxJitteredAge(maxAge time.Duration) time.Duration {
 	return maxAge * 6 / 5
 }
 
