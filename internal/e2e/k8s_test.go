@@ -6,6 +6,7 @@ import (
 
 	datav3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -13,6 +14,9 @@ import (
 	"github.com/deepworx/auspex/internal/config"
 	"github.com/deepworx/auspex/internal/harness"
 )
+
+// Resolution rules are tested in-process against the Workload Directory
+// (internal/k8s); these tests cover what only the running service shows.
 
 func pod(namespace, name, node string, ips ...string) *corev1.Pod {
 	p := &corev1.Pod{
@@ -40,20 +44,22 @@ func namespace(name string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
 }
 
-type workload struct{ kind, namespace, pod, node string }
+func replicaSet(namespace, name string) *appsv1.ReplicaSet {
+	return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+}
 
-func queryWorkloads(t *testing.T, h *harness.Harness) (downstream, upstream, gateway workload) {
-	t.Helper()
-	h.AwaitCount(t, 1, "SELECT count() FROM auspex.access_logs WHERE cluster = ?", h.Cluster)
-	h.ClickHouse.QueryRow(t, `
-		SELECT toString(downstream_kind), downstream_namespace, downstream_pod, downstream_node,
-		       toString(upstream_kind), upstream_namespace, upstream_pod, upstream_node,
-		       toString(gateway_kind), gateway_namespace, gateway_pod, gateway_node
-		FROM auspex.access_logs WHERE cluster = ?`, []any{h.Cluster},
-		&downstream.kind, &downstream.namespace, &downstream.pod, &downstream.node,
-		&upstream.kind, &upstream.namespace, &upstream.pod, &upstream.node,
-		&gateway.kind, &gateway.namespace, &gateway.pod, &gateway.node)
-	return downstream, upstream, gateway
+func controller(apiVersion, kind, name string) []metav1.OwnerReference {
+	return []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: name, Controller: new(true)}}
+}
+
+func owned[T interface{ SetOwnerReferences([]metav1.OwnerReference) }](obj T, owners []metav1.OwnerReference) T {
+	obj.SetOwnerReferences(owners)
+	return obj
+}
+
+func labelled[T interface{ SetLabels(map[string]string) }](obj T, labels map[string]string) T {
+	obj.SetLabels(labels)
+	return obj
 }
 
 func entry(peer, upstream string) *datav3.HTTPAccessLogEntry {
@@ -68,138 +74,64 @@ func entry(peer, upstream string) *datav3.HTTPAccessLogEntry {
 	return &datav3.HTTPAccessLogEntry{CommonProperties: c}
 }
 
-func TestDownstreamAndUpstreamResolveToPods(t *testing.T) {
-	t.Parallel()
-	h := harness.New(t, harness.WithKubeObjects(
-		namespace("shop"), namespace("payments"),
-		node("worker-1", "192.168.10.1"), node("worker-2", "192.168.10.2"),
-		pod("shop", "frontend-7d9c-abcde", "worker-1", "10.244.1.5"),
-		pod("payments", "api-5f6b-xyz12", "worker-2", "10.244.2.9", "fd00:244::9"),
-	))
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw-1"})
-
-	stream.SendHTTP(t, entry("10.244.1.5", "fd00:244::9"))
-
-	downstream, upstream, _ := queryWorkloads(t, h)
-	assertEqual(t, "downstream", downstream, workload{"pod", "shop", "frontend-7d9c-abcde", "worker-1"})
-	assertEqual(t, "upstream", upstream, workload{"pod", "payments", "api-5f6b-xyz12", "worker-2"})
+type workload struct {
+	kind, namespace, pod, node, ownerKind, ownerName string
+	podLabels, namespaceLabels                       map[string]string
 }
 
-func TestHostNetworkCallerAndKubeletResolveToNode(t *testing.T) {
-	t.Parallel()
-	hostNetworkPod := pod("monitoring", "node-exporter-abcde", "worker-1", "192.168.10.1")
-	hostNetworkPod.Spec.HostNetwork = true
-	h := harness.New(t, harness.WithKubeObjects(
-		node("worker-1", "192.168.10.1", "2001:db8:10::1"),
-		node("worker-2", "192.168.10.2", "198.51.100.2"),
-		hostNetworkPod,
-	))
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw-1"})
-
-	stream.SendHTTP(t, entry("192.168.10.1", "198.51.100.2"))
-
-	downstream, upstream, _ := queryWorkloads(t, h)
-	assertEqual(t, "downstream", downstream, workload{kind: "node", node: "worker-1"})
-	assertEqual(t, "upstream", upstream, workload{kind: "node", node: "worker-2"})
-}
-
-func TestAddressesInsidePodCIDRWithoutPodAreUnresolved(t *testing.T) {
-	t.Parallel()
-	h := harness.New(t, harness.WithConfig(func(cfg *config.Config, _ string) {
-		cfg.Kubernetes.PodCIDRs = []string{"10.244.0.0/16", "fd00:244::/56"}
-	}))
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw-1"})
-
-	stream.SendHTTP(t, entry("10.244.3.3", "fd00:244::77"))
-
-	downstream, upstream, _ := queryWorkloads(t, h)
-	assertEqual(t, "downstream", downstream, workload{kind: "unresolved"})
-	assertEqual(t, "upstream", upstream, workload{kind: "unresolved"})
-}
-
-func TestAddressesOutsideClusterAreExternal(t *testing.T) {
-	t.Parallel()
-	h := harness.New(t,
-		harness.WithConfig(func(cfg *config.Config, _ string) { cfg.Kubernetes.PodCIDRs = []string{"10.244.0.0/16"} }),
-		harness.WithKubeObjects(node("worker-1", "192.168.10.1")),
-	)
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw-1"})
-
-	stream.SendHTTP(t, entry("203.0.113.7", "2001:db8::1"))
-
-	downstream, upstream, _ := queryWorkloads(t, h)
-	assertEqual(t, "downstream", downstream, workload{kind: "external"})
-	assertEqual(t, "upstream", upstream, workload{kind: "external"})
-}
-
-func TestMissingAddressesAreNone(t *testing.T) {
-	t.Parallel()
-	h := harness.New(t)
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw-1"})
-
-	stream.SendHTTP(t, entry("", ""))
-
-	downstream, upstream, _ := queryWorkloads(t, h)
-	assertEqual(t, "downstream", downstream, workload{kind: "none"})
-	assertEqual(t, "upstream", upstream, workload{kind: "none"})
+func queryWorkloads(t *testing.T, h *harness.Harness) (downstream, upstream, gateway workload) {
+	t.Helper()
+	h.AwaitCount(t, 1, "SELECT count() FROM auspex.access_logs WHERE cluster = ?", h.Cluster)
+	h.ClickHouse.QueryRow(t, `
+		SELECT toString(downstream_kind), downstream_namespace, downstream_pod, downstream_node,
+		       downstream_owner_kind, downstream_owner_name, downstream_pod_labels, downstream_namespace_labels,
+		       toString(upstream_kind), upstream_namespace, upstream_pod, upstream_node,
+		       upstream_owner_kind, upstream_owner_name, upstream_pod_labels, upstream_namespace_labels,
+		       toString(gateway_kind), gateway_namespace, gateway_pod, gateway_node,
+		       gateway_owner_kind, gateway_owner_name, gateway_pod_labels, gateway_namespace_labels
+		FROM auspex.access_logs WHERE cluster = ?`, []any{h.Cluster},
+		&downstream.kind, &downstream.namespace, &downstream.pod, &downstream.node,
+		&downstream.ownerKind, &downstream.ownerName, &downstream.podLabels, &downstream.namespaceLabels,
+		&upstream.kind, &upstream.namespace, &upstream.pod, &upstream.node,
+		&upstream.ownerKind, &upstream.ownerName, &upstream.podLabels, &upstream.namespaceLabels,
+		&gateway.kind, &gateway.namespace, &gateway.pod, &gateway.node,
+		&gateway.ownerKind, &gateway.ownerName, &gateway.podLabels, &gateway.namespaceLabels)
+	return downstream, upstream, gateway
 }
 
 // Harness streams connect from 127.0.0.1, which is the Gateway Workload's
-// address in these tests.
-func TestGatewayResolvesFromStreamPeer(t *testing.T) {
+// address here.
+func TestWorkloadColumnsLandInClickHouse(t *testing.T) {
 	t.Parallel()
-	inPodCIDR := harness.WithConfig(func(cfg *config.Config, _ string) { cfg.Kubernetes.PodCIDRs = []string{"127.0.0.0/8"} })
-	cases := []struct {
-		name   string
-		nodeID string
-		opts   []harness.Option
-		want   workload
-	}{
-		{
-			name:   "pod",
-			nodeID: "envoy-gw-abcde",
-			opts:   []harness.Option{harness.WithKubeObjects(pod("envoy-gateway-system", "envoy-default-6f7d9c-abcde", "worker-1", "127.0.0.1"))},
-			want:   workload{"pod", "envoy-gateway-system", "envoy-default-6f7d9c-abcde", "worker-1"},
-		},
-		{
-			name:   "node",
-			nodeID: "envoy-gw-abcde",
-			opts:   []harness.Option{harness.WithKubeObjects(node("edge-1", "127.0.0.1"))},
-			want:   workload{kind: "node", node: "edge-1"},
-		},
-		{
-			name:   "unresolved peer falls back to node.id",
-			nodeID: "standalone-envoy-1",
-			opts:   []harness.Option{inPodCIDR},
-			want:   workload{kind: "unresolved", pod: "standalone-envoy-1"},
-		},
-		{
-			name:   "external peer falls back to node.id",
-			nodeID: "standalone-envoy-1",
-			want:   workload{kind: "external", pod: "standalone-envoy-1"},
-		},
-		{
-			name: "unresolved without node.id",
-			opts: []harness.Option{inPodCIDR},
-			want: workload{kind: "unresolved"},
-		},
-		{
-			name: "external without node.id",
-			want: workload{kind: "external"},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := harness.New(t, tc.opts...)
-			stream := h.OpenStream(t, harness.Identifier{NodeID: tc.nodeID})
+	h := harness.New(t,
+		harness.WithConfig(func(cfg *config.Config, _ string) {
+			cfg.Kubernetes.PodLabels = []string{"app.kubernetes.io/name"}
+			cfg.Kubernetes.NamespaceLabels = []string{"tier"}
+		}),
+		harness.WithKubeObjects(
+			labelled(namespace("shop"), map[string]string{"tier": "prod", "kubernetes.io/metadata.name": "shop"}),
+			labelled(namespace("envoy-gateway-system"), map[string]string{"tier": "edge"}),
+			owned(replicaSet("envoy-gateway-system", "envoy-default-6f7d9c"), controller("apps/v1", "Deployment", "envoy-default")),
+			owned(labelled(pod("shop", "frontend-0", "worker-1", "10.244.1.5"),
+				map[string]string{"app.kubernetes.io/name": "frontend", "pod-template-hash": "7d9c"}),
+				controller("apps/v1", "StatefulSet", "frontend")),
+			owned(pod("payments", "api-0", "worker-2", "10.244.2.9", "fd00:244::9"), controller("apps/v1", "StatefulSet", "api")),
+			owned(labelled(pod("envoy-gateway-system", "envoy-default-6f7d9c-abcde", "worker-1", "127.0.0.1"),
+				map[string]string{"app.kubernetes.io/name": "envoy"}),
+				controller("apps/v1", "ReplicaSet", "envoy-default-6f7d9c")),
+		),
+	)
+	stream := h.OpenStream(t, harness.Identifier{NodeID: "envoy-default-6f7d9c-abcde"})
 
-			stream.SendHTTP(t, entry("", ""))
+	stream.SendHTTP(t, entry("10.244.1.5", "fd00:244::9"))
 
-			_, _, gateway := queryWorkloads(t, h)
-			assertEqual(t, "gateway", gateway, tc.want)
-		})
-	}
+	downstream, upstream, gateway := queryWorkloads(t, h)
+	empty := map[string]string{}
+	assertDeepEqual(t, "downstream", downstream, workload{"pod", "shop", "frontend-0", "worker-1", "StatefulSet", "frontend",
+		map[string]string{"app.kubernetes.io/name": "frontend"}, map[string]string{"tier": "prod"}})
+	assertDeepEqual(t, "upstream", upstream, workload{"pod", "payments", "api-0", "worker-2", "StatefulSet", "api", empty, empty})
+	assertDeepEqual(t, "gateway", gateway, workload{"pod", "envoy-gateway-system", "envoy-default-6f7d9c-abcde", "worker-1",
+		"Deployment", "envoy-default", map[string]string{"app.kubernetes.io/name": "envoy"}, map[string]string{"tier": "edge"}})
 }
 
 func TestKubernetesMetricsReflectCacheAndResolutions(t *testing.T) {
@@ -244,6 +176,9 @@ func TestKubernetesMetricsReflectCacheAndResolutions(t *testing.T) {
 	}
 }
 
+// The Peer Address comes from the direct downstream connection, so neither
+// X-Forwarded-For nor the Client Address derived from it reach Kubernetes
+// Enrichment.
 func TestSpoofedForwardedForDoesNotImpersonatePod(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithKubeObjects(pod("payments", "api-5f6b-xyz12", "worker-2", "10.244.2.9")))
@@ -255,5 +190,6 @@ func TestSpoofedForwardedForDoesNotImpersonatePod(t *testing.T) {
 	stream.SendHTTP(t, spoofed)
 
 	downstream, _, _ := queryWorkloads(t, h)
-	assertEqual(t, "downstream", downstream, workload{kind: "external"})
+	assertEqual(t, "downstream_kind", downstream.kind, "external")
+	assertEqual(t, "downstream_pod", downstream.pod, "")
 }

@@ -15,18 +15,18 @@ var (
 	jobKind        = schema.GroupKind{Group: "batch", Kind: "Job"}
 )
 
-// owner walks the controller chain through cached ReplicaSets and Jobs. It
-// stops at the first owner Auspex does not watch (Deployment, CronJob,
-// StatefulSet, DaemonSet, custom resources, Node for static pods) or that is
-// missing from the cache.
-func (e *Enricher) owner(p *corev1.Pod) (kind, name string) {
+// owner walks the controller chain through the Directory's ReplicaSets and
+// Jobs. It stops at the first owner Auspex does not watch (Deployment,
+// CronJob, StatefulSet, DaemonSet, custom resources, Node for static pods)
+// or that is missing from the Directory.
+func (d *Directory) owner(p *corev1.Pod) (kind, name string) {
 	ref := metav1.GetControllerOfNoCopy(p)
 	for range maxOwnerDepth {
 		if ref == nil {
 			return kind, name
 		}
 		kind, name = ref.Kind, ref.Name
-		next, ok := e.watchedOwner(ref, p.Namespace)
+		next, ok := d.watchedOwner(ref, p.Namespace)
 		if !ok {
 			return kind, name
 		}
@@ -35,7 +35,7 @@ func (e *Enricher) owner(p *corev1.Pod) (kind, name string) {
 	return kind, name
 }
 
-func (e *Enricher) watchedOwner(ref *metav1.OwnerReference, namespace string) (metav1.Object, bool) {
+func (d *Directory) watchedOwner(ref *metav1.OwnerReference, namespace string) (metav1.Object, bool) {
 	gv, err := schema.ParseGroupVersion(ref.APIVersion)
 	if err != nil {
 		return nil, false
@@ -43,9 +43,9 @@ func (e *Enricher) watchedOwner(ref *metav1.OwnerReference, namespace string) (m
 	var store cache.Store
 	switch gv.WithKind(ref.Kind).GroupKind() {
 	case replicaSetKind:
-		store = e.replicaSets.GetStore()
+		store = d.replicaSets
 	case jobKind:
-		store = e.jobs.GetStore()
+		store = d.jobs
 	default:
 		return nil, false
 	}

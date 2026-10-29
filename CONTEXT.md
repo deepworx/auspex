@@ -36,6 +36,10 @@ The Log Source's own pod, described like the Downstream Workload.
 The top-most controller in a pod's ownership chain (e.g. a Deployment, StatefulSet, DaemonSet, CronJob, or an operator resource), or the node for static pods.
 _Avoid_: workload (on its own), controller, app
 
+**Workload Directory**:
+The in-memory record of the cluster's pods, nodes, namespaces and controllers, fed by object events, that resolves an address at an Access Log Entry's start time to the Downstream, Upstream or Gateway Workload behind it, including its Workload Owner.
+_Avoid_: cache, informer, resolver
+
 **Enriched Access Log**:
 An Access Log Entry after Enrichment, in the shape stored for analytics.
 _Avoid_: event, document
