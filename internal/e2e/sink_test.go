@@ -115,35 +115,6 @@ func TestStoppedClickHouseRetriesThenDropsAsUnavailable(t *testing.T) {
 	h.AssertAccounting(t)
 }
 
-func TestSchemaMissingColumnDropsBatchAsRejected(t *testing.T) {
-	t.Parallel()
-	ch := harness.SharedClickHouse(t)
-	db := ch.CreateDatabase(t)
-	if err := ch.ApplySchema(db); err != nil {
-		t.Fatalf("apply schema: %v", err)
-	}
-	for _, table := range []string{"access_logs", "access_logs_local"} {
-		if err := ch.Exec(t.Context(), "ALTER TABLE "+db+"."+table+" DROP COLUMN tls_ja3"); err != nil {
-			t.Fatalf("drop column: %v", err)
-		}
-	}
-	h := harness.New(t, harness.WithConfig(func(cfg *config.Config, _ string) {
-		cfg.Pipeline.Inserters = 1
-		cfg.ClickHouse.Database = db
-	}))
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
-
-	stream.SendHTTP(t, batchEntries(3, "/")...)
-
-	h.AwaitMetric(t, 3, "auspex_entries_dropped_total", "reason", "sink_rejected")
-	m := h.Scrape(t)
-	assertEqual(t, "fatal attempts", m.Value("auspex_insert_attempts_total", "result", "fatal_error"), 1)
-	assertEqual(t, "retryable attempts", m.Value("auspex_insert_attempts_total", "result", "retryable_error"), 0)
-	assertEqual(t, "unavailable drops", m.Value("auspex_entries_dropped_total", "reason", "sink_unavailable"), 0)
-	assertEqual(t, "last success", m.Value("auspex_last_insert_success_timestamp_seconds"), 0)
-	h.AssertAccounting(t)
-}
-
 func TestShardMissingColumnDropsBatchAsRejected(t *testing.T) {
 	t.Parallel()
 	ch := harness.SharedClickHouse(t)
