@@ -17,8 +17,9 @@ type Pipeline struct {
 	FlushRows     int           `yaml:"flush_rows"`
 	FlushBytes    int           `yaml:"flush_bytes"`
 	FlushInterval time.Duration `yaml:"flush_interval"`
-	// DrainBudget bounds, in wall-clock time, how long shutdown waits for the
-	// queue and batches to be inserted. The remainder is dropped as shutdown.
+	// DrainBudget bounds, in wall-clock time from the start of shutdown, how
+	// long stopping the ALS Front-End and inserting the queue and batches
+	// may take. The remainder is dropped as shutdown.
 	DrainBudget time.Duration `yaml:"drain_budget"`
 }
 

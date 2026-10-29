@@ -9,7 +9,6 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/utils/clock"
@@ -52,6 +51,8 @@ type Pipeline struct {
 	mu      sync.RWMutex
 	closed  bool
 	closing chan struct{}
+	// budget ends the drain. Close sets it before closing closing.
+	budget context.Context
 }
 
 // New returns a pipeline writing to writer and registers its metrics. It
@@ -87,13 +88,13 @@ func (p *Pipeline) Enqueue(r *row.Row) {
 }
 
 // Run drains the queue with the inserter pool until Close, then flushes
-// what the queue and the batches hold and drops the remainder as shutdown.
-// Cancelling ctx marks the start of shutdown: the drain budget counts from
-// then, so the time until Close is spent from the same budget.
+// what the queue and the batches hold until the drain budget ends and drops
+// the remainder as shutdown. Writes inherit ctx's values but not its
+// cancellation.
 func (p *Pipeline) Run(ctx context.Context) error {
 	writeCtx, expire := context.WithCancel(context.WithoutCancel(ctx))
 	defer expire()
-	go p.expireAfterBudget(ctx, writeCtx, expire)
+	go p.expireWithBudget(writeCtx, expire)
 
 	var wg sync.WaitGroup
 	for range p.cfg.Inserters {
@@ -104,31 +105,27 @@ func (p *Pipeline) Run(ctx context.Context) error {
 	return nil
 }
 
-// Close stops accepting rows and lets Run drain and return. Rows enqueued
-// afterwards are dropped as shutdown.
-func (p *Pipeline) Close() {
+// Close stops accepting rows and lets Run drain until budget ends. Rows
+// still unwritten then, or enqueued afterwards, are dropped as shutdown.
+func (p *Pipeline) Close(budget context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.closed {
 		p.closed = true
+		p.budget = budget
 		close(p.closing)
 	}
 }
 
-// expireAfterBudget cancels writes once the drain budget after the start of
-// shutdown has elapsed. The budget is wall-clock time, like the pod's
-// termination grace period it must fit into.
-func (p *Pipeline) expireAfterBudget(ctx, writeCtx context.Context, expire context.CancelFunc) {
+// expireWithBudget cancels writes once the drain budget ends.
+func (p *Pipeline) expireWithBudget(writeCtx context.Context, expire context.CancelFunc) {
 	select {
-	case <-ctx.Done():
 	case <-p.closing:
 	case <-writeCtx.Done():
 		return
 	}
-	budget := time.NewTimer(p.cfg.DrainBudget)
-	defer budget.Stop()
 	select {
-	case <-budget.C:
+	case <-p.budget.Done():
 		expire()
 	case <-writeCtx.Done():
 	}

@@ -36,14 +36,12 @@ func defaultConfig() config.Pipeline {
 		FlushRows:     1,
 		FlushBytes:    1 << 20,
 		FlushInterval: time.Hour,
-		DrainBudget:   time.Second,
 	}
 }
 
 type fixture struct {
 	pipeline *pipeline.Pipeline
 	ledger   *ledger.Ledger
-	cancel   context.CancelFunc
 	done     chan struct{}
 }
 
@@ -53,15 +51,19 @@ func start(t *testing.T, cfg config.Pipeline, w pipeline.Writer) *fixture {
 	entries := ledger.New(reg)
 	clk := clocktesting.NewFakeClock(time.Now())
 	p := pipeline.New(cfg, clk, w, entries, slog.New(slog.DiscardHandler), reg)
-	ctx, cancel := context.WithCancel(t.Context())
-	f := &fixture{pipeline: p, ledger: entries, cancel: cancel, done: make(chan struct{})}
-	go func() { _ = p.Run(ctx); close(f.done) }()
+	f := &fixture{pipeline: p, ledger: entries, done: make(chan struct{})}
+	go func() { _ = p.Run(t.Context()); close(f.done) }()
 	t.Cleanup(func() {
-		cancel()
-		p.Close()
+		p.Close(expired())
 		<-f.done
 	})
 	return f
+}
+
+func expired() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
 }
 
 // enqueue receives n entries, as the Enrichment Stream does, and enqueues
@@ -120,13 +122,11 @@ func TestWriteOutcomesMapToLedgerTransitions(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := defaultConfig()
-			cfg.DrainBudget = 10 * time.Millisecond
-			f := start(t, cfg, tc.write)
+			f := start(t, defaultConfig(), tc.write)
 
 			f.enqueue(1)
 			if tc.shutdown {
-				f.cancel()
+				f.pipeline.Close(expired())
 			}
 
 			f.awaitCounts(t, tc.want)
@@ -171,30 +171,35 @@ func TestFullQueueDropsNewestWithoutBlocking(t *testing.T) {
 	})
 }
 
-func TestDrainBudgetStartsWhenShutdownStarts(t *testing.T) {
+func TestCloseDrainsUntilTheBudgetEnds(t *testing.T) {
 	t.Parallel()
-	const budget = 200 * time.Millisecond
-	cfg := defaultConfig()
-	cfg.DrainBudget = budget
-	f := start(t, cfg, writerFunc(blocking))
+	f := start(t, defaultConfig(), writerFunc(blocking))
 	f.enqueue(1)
+	budget, endBudget := context.WithCancel(t.Context())
 
-	f.cancel()
-	f.awaitCounts(t, ledger.Counts{Received: 1, Dropped: map[ledger.Reason]int{ledger.Shutdown: 1}})
-
-	f.pipeline.Close()
+	f.pipeline.Close(budget)
 	select {
 	case <-f.done:
-	case <-time.After(budget):
-		t.Fatal("Run did not return right after Close once the budget had elapsed")
+		t.Fatal("Run returned while a write was in flight within the budget")
+	case <-time.After(100 * time.Millisecond):
 	}
+	if got := f.ledger.Counts(); got.InFlight != 1 {
+		t.Errorf("Counts() = %+v within the budget, want 1 in flight", got)
+	}
+
+	endBudget()
+	select {
+	case <-f.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return once the budget ended")
+	}
+	f.awaitCounts(t, ledger.Counts{Received: 1, Dropped: map[ledger.Reason]int{ledger.Shutdown: 1}})
 }
 
 func TestEnqueueAfterCloseCountsAsShutdown(t *testing.T) {
 	t.Parallel()
 	f := start(t, defaultConfig(), writerFunc(blocking))
-	f.cancel()
-	f.pipeline.Close()
+	f.pipeline.Close(expired())
 	<-f.done
 
 	f.enqueue(1)

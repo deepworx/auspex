@@ -1,6 +1,7 @@
-// Package ingest serves Envoy's AccessLogService.StreamAccessLogs. Each
-// stream is handled on its own goroutine, which receives messages, enriches
-// their entries inline and enqueues them without ever blocking Envoy.
+// Package ingest is the ALS Front-End: it serves Envoy's
+// AccessLogService.StreamAccessLogs. Each stream is handled on its own
+// goroutine, which receives messages, enriches their entries inline and
+// enqueues them without ever blocking Envoy.
 package ingest
 
 import (
@@ -25,39 +26,39 @@ type Queue interface {
 	Enqueue(*row.Row)
 }
 
-// Server implements the ALS gRPC service.
-type Server struct {
+// server implements the ALS gRPC service.
+type server struct {
 	alsv3.UnimplementedAccessLogServiceServer
 
 	enrichment *enrichment.Enrichment
 	queue      Queue
 
-	clock        clock.Clock
-	maxAge       time.Duration
-	streams      *streamMetrics
-	closing      chan struct{}
-	closeStreams sync.Once
+	clock     clock.Clock
+	maxAge    time.Duration
+	streams   *streamMetrics
+	closing   chan struct{}
+	closeOnce sync.Once
 }
 
-// New returns an ALS server that runs each stream through e and hands the
-// Enriched Access Logs to queue. Each stream ends with OK after maxAge ±20%
-// on clk.
-func New(e *enrichment.Enrichment, queue Queue, clk clock.Clock, maxAge time.Duration, reg prometheus.Registerer) *Server {
-	return &Server{
+// newServer returns an ALS server that runs each stream through e and hands
+// the Enriched Access Logs to queue. Each stream ends with OK after maxAge
+// ±20% on clk.
+func newServer(e *enrichment.Enrichment, queue Queue, clk clock.Clock, maxAge time.Duration, reg prometheus.Registerer) *server {
+	return &server{
 		enrichment: e, queue: queue,
 		clock: clk, maxAge: maxAge, streams: newStreamMetrics(reg), closing: make(chan struct{}),
 	}
 }
 
-// CloseStreams ends every open stream with OK, and every later one right
+// closeStreams ends every open stream with OK, and every later one right
 // away.
-func (s *Server) CloseStreams() {
-	s.closeStreams.Do(func() { close(s.closing) })
+func (s *server) closeStreams() {
+	s.closeOnce.Do(func() { close(s.closing) })
 }
 
 // StreamAccessLogs receives until the Log Source closes the stream, the stream
 // reaches its max age or the server closes streams.
-func (s *Server) StreamAccessLogs(stream alsv3.AccessLogService_StreamAccessLogsServer) error {
+func (s *server) StreamAccessLogs(stream alsv3.AccessLogService_StreamAccessLogsServer) error {
 	age := s.clock.NewTimer(jitteredAge(s.maxAge))
 	defer age.Stop()
 	s.streams.open.Inc()
@@ -73,7 +74,7 @@ func (s *Server) StreamAccessLogs(stream alsv3.AccessLogService_StreamAccessLogs
 // serve handles messages until the stream should end and returns why.
 // Messages Recv returns after that are handled by receive; only those still
 // in transit when the handler returns are lost.
-func (s *Server) serve(stream alsv3.AccessLogService_StreamAccessLogsServer, expired <-chan time.Time) (string, error) {
+func (s *server) serve(stream alsv3.AccessLogService_StreamAccessLogsServer, expired <-chan time.Time) (string, error) {
 	st := &streamState{stream: s.enrichment.Open(peerAddr(stream)), queue: s.queue}
 	msgs := make(chan *alsv3.StreamAccessLogsMessage)
 	recvErr := make(chan error, 1)
