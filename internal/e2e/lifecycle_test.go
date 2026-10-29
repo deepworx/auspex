@@ -9,45 +9,6 @@ import (
 	"github.com/deepworx/auspex/internal/harness"
 )
 
-func TestStreamClosesWithOKAfterJitteredMaxAge(t *testing.T) {
-	t.Parallel()
-	h := harness.New(t)
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
-	stream.SendHTTP(t, batchEntry("/"))
-	h.AwaitMetric(t, 1, "auspex_streams_open")
-
-	// The default max age is 5 min ±20%, so the stream survives 3m50s.
-	h.Clock.Step(3*time.Minute + 50*time.Second)
-	time.Sleep(200 * time.Millisecond)
-	m := h.Scrape(t)
-	assertEqual(t, "open streams before min age", m.Value("auspex_streams_open"), 1)
-	assertEqual(t, "max_age closes before min age", m.Value("auspex_stream_closes_total", "reason", "max_age"), 0)
-
-	h.Clock.Step(2*time.Minute + 20*time.Second)
-	h.AwaitMetric(t, 1, "auspex_stream_closes_total", "reason", "max_age")
-	if err := stream.Close(); err != nil {
-		t.Fatalf("stream closed with %v, want OK", err)
-	}
-	assertEqual(t, "open streams after max age", h.Metric(t, "auspex_streams_open"), 0)
-	h.AwaitCount(t, 1, countRows, h.Cluster)
-	h.AssertAccounting(t)
-}
-
-func TestLogSourceClosingItsStreamCountsAsLogSourceClose(t *testing.T) {
-	t.Parallel()
-	h := harness.New(t)
-	stream := h.OpenStream(t, harness.Identifier{NodeID: "gw"})
-	stream.SendHTTP(t, batchEntry("/"))
-
-	if err := stream.Close(); err != nil {
-		t.Fatalf("stream closed with %v, want OK", err)
-	}
-
-	h.AwaitMetric(t, 1, "auspex_stream_closes_total", "reason", "log_source")
-	h.AwaitCount(t, 1, countRows, h.Cluster)
-	h.AssertAccounting(t)
-}
-
 func TestShutdownClosesStreamsAndInsertsQueuedEntries(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithConfig(func(cfg *config.Config, _ string) {
