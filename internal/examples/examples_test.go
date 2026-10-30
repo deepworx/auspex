@@ -130,7 +130,7 @@ func TestEnvoyProxySinksAreScopedByRouteKind(t *testing.T) {
 	sinks := sinksByType(t)
 	want := map[string][]string{
 		"HTTP": {`xds.route_name.startsWith('httproute/') || xds.route_name.startsWith('grpcroute/')`},
-		"TCP":  {`xds.route_name.startsWith('tcproute/') || xds.route_name.startsWith('tlsroute/')`},
+		"TCP":  {`xds.filter_chain_name.startsWith('tlsroute/') || xds.filter_chain_name.startsWith('tcproute/')`},
 	}
 	for sinkType, matches := range want {
 		if got := sinks[sinkType].matches; !slices.Equal(got, matches) {

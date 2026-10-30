@@ -25,8 +25,9 @@ The example defines two ALS sinks, both pointing at the Auspex Service
   with `httproute/` or `grpcroute/`. It logs the request headers
   `traceparent`, `origin` and `content-type`, and the response headers
   `content-type` and `location`.
-- **TCP sink** (`als.type: TCP`) for routes whose `xds.route_name` starts with
-  `tcproute/` or `tlsroute/`.
+- **TCP sink** (`als.type: TCP`) for filter chains whose
+  `xds.filter_chain_name` starts with `tlsroute/` or `tcproute/`. `tcp_proxy`
+  has no routes, so `xds.route_name` is empty on these entries.
 
 Envoy Gateway attaches a sink to every component of its kind regardless of
 protocol, so the CEL `matches` keep HTTP entries off TCP routes and the other
@@ -38,7 +39,7 @@ log name and does not interpret it.
 ### Excluding a route
 
 All entries in `matches` must hold for an entry to be logged. To stop logging
-one route, add a negated prefix on its route name, which has the form
+one HTTP or gRPC route, add a negated prefix on its route name, which has the form
 `<kind>/<namespace>/<name>/rule/<i>/...`:
 
 ```yaml

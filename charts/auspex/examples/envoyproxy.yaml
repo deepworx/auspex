@@ -28,7 +28,7 @@ spec:
                     - content-type
                     - location
         - matches:
-            - "xds.route_name.startsWith('tcproute/') || xds.route_name.startsWith('tlsroute/')"
+            - "xds.filter_chain_name.startsWith('tlsroute/') || xds.filter_chain_name.startsWith('tcproute/')"
           sinks:
             - type: ALS
               als:
