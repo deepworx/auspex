@@ -150,6 +150,9 @@ image:
   repository: ghcr.io/deepworx/auspex
   # Defaults to the chart's appVersion.
   tag: ""
+  # Pins the image: the digest wins over the tag when both are set. Published
+  # charts carry the digest of their release, so clear it when overriding tag.
+  digest: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []

@@ -75,6 +75,33 @@ func TestImageDefaultsToThePublishedImage(t *testing.T) {
 	assertEqual(t, "image", image, "ghcr.io/deepworx/auspex:"+chartAppVersion(t))
 }
 
+func TestImageWithDigestKeepsTheTag(t *testing.T) {
+	const digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	for name, tc := range map[string]struct {
+		tag  string
+		want string
+	}{
+		"chart appVersion": {tag: "", want: "ghcr.io/deepworx/auspex:" + chartAppVersion(t) + "@" + digest},
+		"explicit tag":     {tag: "1.2.3", want: "ghcr.io/deepworx/auspex:1.2.3@" + digest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := deployment(t, render(t, requiredValues, `
+image:
+  tag: "`+tc.tag+`"
+  digest: `+digest+"\n"))
+			assertEqual(t, "image", d.Spec.Template.Spec.Containers[0].Image, tc.want)
+		})
+	}
+}
+
+func TestDigestStaysOutOfTheVersionLabel(t *testing.T) {
+	d := deployment(t, render(t, requiredValues, `
+image:
+  digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+`))
+	assertEqual(t, "version label", d.Labels["app.kubernetes.io/version"], chartAppVersion(t))
+}
+
 // chartAppVersion reads appVersion from Chart.yaml, which release-please bumps
 // on every release.
 func chartAppVersion(t *testing.T) string {

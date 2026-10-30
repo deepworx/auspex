@@ -61,6 +61,7 @@ annotation. Rendering fails without `config.cluster` or
 | `clickhouse.ca.key` | `ca.crt` | Key of the CA bundle |
 | `image.repository` | `ghcr.io/deepworx/auspex` | Public image published with each release |
 | `image.tag` | chart `appVersion` | |
+| `image.digest` | `""`, published charts: the release's image digest | Rendered as `<repository>:<tag>@<digest>`. The digest decides what is pulled, so set `image.digest: ""` when overriding `image.tag` on a published chart |
 | `autoscaling.enabled` | `true` | HPA on CPU; `replicaCount` applies when disabled |
 | `autoscaling.minReplicas` / `maxReplicas` | `2` / `10` | |
 | `autoscaling.targetCPUUtilizationPercentage` | `70` | |
