@@ -11,6 +11,10 @@ Minimum schema version: 1
 
 ## [0.3.0](https://github.com/deepworx/auspex/compare/v0.2.0...v0.3.0) (2026-10-30)
 
+Minimum schema version: 1
+
+### Schema
+- None.
 
 ### Features
 
