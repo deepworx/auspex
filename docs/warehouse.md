@@ -45,12 +45,12 @@ Point golang-migrate at `schema/` and at the `auspex` database over the native p
 ```sh
 migrate \
   -source file://schema \
-  -database 'clickhouse://warehouse.example.com:9440?secure=true&username=migrator&password=...&database=auspex&x-multi-statement=true&x-migrations-table-engine=MergeTree' \
+  -database 'clickhouse://warehouse.example.com:9440?secure=true&username=migrator&password=...&database=auspex&x-multi-statement=true&x-migrations-table-engine=ReplicatedMergeTree' \
   up
 ```
 
 - `x-multi-statement=true` is required because a file may hold several statements.
-- `x-migrations-table-engine=MergeTree` makes the `schema_migrations` table replicate with the database. The default `TinyLog` would exist on one replica only.
+- `x-migrations-table-engine=ReplicatedMergeTree` keeps the applied version on every replica of a shard. A `Replicated` database replicates DDL, not rows: with the default `TinyLog` or with `MergeTree`, `schema_migrations` exists on every replica, but its rows stay on the replica that wrote them, so a run against another replica sees nothing applied. Rows don't cross shards either, so on a cluster with several shards, always point golang-migrate at the same shard.
 - Don't set `x-cluster-name`. It adds `ON CLUSTER`, which a `Replicated` database doesn't need.
 
 The migrating user needs DDL rights on `auspex`. It's your user, not Auspex's.
