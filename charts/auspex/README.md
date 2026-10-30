@@ -22,7 +22,10 @@ helm install auspex oci://ghcr.io/deepworx/charts/auspex --version <version> \
   --set clickhouse.existingSecret=auspex-clickhouse
 ```
 
-Each chart version deploys the image of the same version (`appVersion`).
+Each chart version deploys the image of the same version (`appVersion`). The
+published chart pins that image by digest, which the release workflow writes
+into `image.digest` when it packages the chart. The `values.yaml` at the
+release tag leaves it empty; see [Releasing](../../docs/releasing.md#pinned-image).
 
 Envoy sends access logs to the Service `auspex.<namespace>:8080` (port name
 `grpc`). Metrics, liveness and readiness are served on port `8081` (`admin`).
@@ -61,6 +64,7 @@ annotation. Rendering fails without `config.cluster` or
 | `clickhouse.ca.key` | `ca.crt` | Key of the CA bundle |
 | `image.repository` | `ghcr.io/deepworx/auspex` | Public image published with each release |
 | `image.tag` | chart `appVersion` | |
+| `image.digest` | `""`, published charts: the release's image digest | Rendered as `<repository>:<tag>@<digest>`. The digest decides what is pulled, so set `image.digest: ""` when overriding `image.tag` on a published chart |
 | `autoscaling.enabled` | `true` | HPA on CPU; `replicaCount` applies when disabled |
 | `autoscaling.minReplicas` / `maxReplicas` | `2` / `10` | |
 | `autoscaling.targetCPUUtilizationPercentage` | `70` | |
