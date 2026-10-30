@@ -268,6 +268,12 @@ jobs:
             exit 1
           fi
 
+      # Only the packaged chart carries the digest, not the tag's values.yaml.
+      - name: Pin the image digest
+        env:
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: .github/scripts/pin-chart-image.sh charts/auspex "${IMAGE_DIGEST}"
+
       - name: Package chart
         run: helm package charts/auspex --destination "${RUNNER_TEMP}/chart"
 

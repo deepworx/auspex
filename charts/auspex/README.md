@@ -22,7 +22,10 @@ helm install auspex oci://ghcr.io/deepworx/charts/auspex --version <version> \
   --set clickhouse.existingSecret=auspex-clickhouse
 ```
 
-Each chart version deploys the image of the same version (`appVersion`).
+Each chart version deploys the image of the same version (`appVersion`). The
+published chart pins that image by digest, which the release workflow writes
+into `image.digest` when it packages the chart. The `values.yaml` at the
+release tag leaves it empty; see [Releasing](../../docs/releasing.md#pinned-image).
 
 Envoy sends access logs to the Service `auspex.<namespace>:8080` (port name
 `grpc`). Metrics, liveness and readiness are served on port `8081` (`admin`).
