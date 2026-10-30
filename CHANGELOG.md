@@ -9,6 +9,14 @@ Minimum schema version: 1
 ### Schema
 - None.
 
+## [0.3.0](https://github.com/deepworx/auspex/compare/v0.2.0...v0.3.0) (2026-10-30)
+
+
+### Features
+
+* **chart:** pin image by digest (DWX-476) ([#9](https://github.com/deepworx/auspex/issues/9)) ([7858a9a](https://github.com/deepworx/auspex/commit/7858a9a3067139f2159f8d09a90dba2626597b15))
+* **config:** make the ClickHouse table configurable ([dbdf604](https://github.com/deepworx/auspex/commit/dbdf604502a57684691f84e0ce48846ae9190450))
+
 ## [0.2.0](https://github.com/deepworx/auspex/compare/v0.1.0...v0.2.0) (2026-10-24)
 
 Minimum schema version: 1
