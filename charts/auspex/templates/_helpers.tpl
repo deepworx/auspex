@@ -89,6 +89,12 @@ when Geo/ASN is off.
 {{- end }}
 {{- if $geoip.updater.enabled }}
 {{- $_ := required "geoip.updater.existingSecret is required when geoip.updater.enabled" $geoip.updater.existingSecret }}
+{{- if lt (int $geoip.updater.frequencyHours) 1 }}
+{{- fail "geoip.updater.frequencyHours must be at least 1" }}
+{{- end }}
+{{- if lt (int $geoip.updater.retryMinutes) 1 }}
+{{- fail "geoip.updater.retryMinutes must be at least 1" }}
+{{- end }}
 {{- toYaml (dict "emptyDir" dict) }}
 {{- else if $geoip.volume }}
 {{- toYaml $geoip.volume }}

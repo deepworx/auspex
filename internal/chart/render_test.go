@@ -1,6 +1,7 @@
 // Package chart tests the Helm chart under charts/auspex at the
 // `helm template` seam: it renders the chart with given values and asserts on
-// the resulting manifests.
+// the resulting manifests. The geoipupdate sidecar's command also runs on its
+// image, see geoip_updater_test.go.
 package chart
 
 import (

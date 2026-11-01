@@ -139,6 +139,29 @@ spec:
         - name: geoipupdate
           image: "{{ $updater.image.repository }}:{{ $updater.image.tag }}"
           imagePullPolicy: {{ $updater.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              # Children run in the background so that the shell, which as PID 1
+              # is the one to receive SIGTERM, can act on it at once.
+              trap 'kill "$child" 2>/dev/null; exit 0' TERM
+              while true; do
+                geoipupdate --output &
+                child=$!
+                if wait "$child"; then
+                  result=succeeded
+                  interval=$UPDATE_INTERVAL_SECONDS
+                else
+                  result="failed with exit code $?"
+                  interval=$RETRY_INTERVAL_SECONDS
+                fi
+                delay=$((interval + RANDOM * (interval / 10 + 1) / 32768))
+                echo "geoipupdate $result, next run in $delay seconds"
+                sleep "$delay" &
+                child=$!
+                wait "$child"
+              done
           env:
             - name: GEOIPUPDATE_ACCOUNT_ID_FILE
               value: /etc/geoipupdate/accountID
@@ -146,10 +169,12 @@ spec:
               value: /etc/geoipupdate/licenseKey
             - name: GEOIPUPDATE_EDITION_IDS
               value: {{ join " " $updater.editions | quote }}
-            - name: GEOIPUPDATE_FREQUENCY
-              value: {{ $updater.frequencyHours | quote }}
             - name: GEOIPUPDATE_DB_DIR
               value: /var/lib/geoip
+            - name: UPDATE_INTERVAL_SECONDS
+              value: {{ mul $updater.frequencyHours 3600 | quote }}
+            - name: RETRY_INTERVAL_SECONDS
+              value: {{ mul $updater.retryMinutes 60 | quote }}
           resources:
             {{- toYaml $updater.resources | nindent 12 }}
           securityContext:
