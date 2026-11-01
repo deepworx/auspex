@@ -83,9 +83,9 @@ func TestBucketReturningAfterStartupEnrichesRowsWithoutRestart(t *testing.T) {
 	}
 }
 
-// TestRealS3ServerAcceptsSignedConditionalRequests is the check on the
-// hand-written request signing: FakeS3 can't tell a valid signature from a
-// wrong one.
+// TestRealS3ServerAcceptsSignedConditionalRequests checks the client settings
+// against an S3 server other than AWS. FakeS3 can't tell a valid signature
+// from a wrong one.
 func TestRealS3ServerAcceptsSignedConditionalRequests(t *testing.T) {
 	t.Parallel()
 	s3 := harness.StartS3Server(t)

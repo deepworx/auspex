@@ -2,30 +2,28 @@ package geoip
 
 import (
 	"context"
-	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/oschwald/maxminddb-golang/v2"
 
 	"github.com/deepworx/auspex/internal/config"
 )
 
-// maxS3ErrorBytes bounds how much of an S3 error document is read.
-const maxS3ErrorBytes = 4096
-
-// s3Source fetches one object with signed conditional GETs. The credentials
-// are read for every request, so a rotated secret takes effect without a
-// restart.
+// s3Source fetches one object with conditional GETs.
 type s3Source struct {
-	cfg    config.GeoIPS3
-	url    string
-	client *http.Client
+	client  *s3.Client
+	bucket  string
+	key     string
+	timeout time.Duration
 	// etag is the object version last returned.
 	etag string
 }
@@ -34,79 +32,34 @@ func newS3Source(cfg config.GeoIPS3, key string) source {
 	if key == "" {
 		return nil
 	}
-	return &s3Source{cfg: cfg, url: objectURL(cfg, key), client: &http.Client{}}
+	client := s3.New(s3.Options{
+		Region:       cfg.Region,
+		BaseEndpoint: aws.String(cfg.Endpoint),
+		UsePathStyle: true,
+		Credentials:  fileCredentials(cfg),
+		// database.watch retries, so a failure counts once and the request
+		// timeout bounds one attempt.
+		Retryer: aws.NopRetryer{},
+		// S3-compatible servers needn't support object checksums.
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
+	})
+	return &s3Source{client: client, bucket: cfg.Bucket, key: key, timeout: cfg.RequestTimeout}
 }
 
-// objectURL escapes everything but unreserved characters and slashes, which
-// is the form S3 signatures are computed over.
-func objectURL(cfg config.GeoIPS3, key string) string {
-	escape := strings.NewReplacer("+", "%20", "%2F", "/")
-	return strings.TrimRight(cfg.Endpoint, "/") + "/" +
-		escape.Replace(url.QueryEscape(cfg.Bucket)) + "/" + escape.Replace(url.QueryEscape(key))
-}
-
-func (s *s3Source) latest(ctx context.Context) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.cfg.RequestTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url, http.NoBody)
-	if err != nil {
-		return nil, err
+// fileCredentials reads the credentials for every request, so a rotated
+// secret takes effect without a restart.
+func fileCredentials(cfg config.GeoIPS3) aws.CredentialsProviderFunc {
+	return func(context.Context) (aws.Credentials, error) {
+		accessKeyID, err := readSecret("geoip.s3.access_key_id_file", cfg.AccessKeyIDFile)
+		if err != nil {
+			return aws.Credentials{}, err
+		}
+		secretAccessKey, err := readSecret("geoip.s3.secret_access_key_file", cfg.SecretAccessKeyFile)
+		if err != nil {
+			return aws.Credentials{}, err
+		}
+		return aws.Credentials{AccessKeyID: accessKeyID, SecretAccessKey: secretAccessKey}, nil
 	}
-	if s.etag != "" {
-		req.Header.Set("If-None-Match", s.etag)
-	}
-	creds, err := s.credentials()
-	if err != nil {
-		return nil, err
-	}
-	// Wall-clock time, whatever clock drives the polling: S3 rejects requests
-	// more than minutes away from its own.
-	sign(req, creds, s.cfg.Region, time.Now())
-
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotModified:
-		return nil, nil
-	default:
-		return nil, s3Error(resp)
-	}
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read object: %w", err)
-	}
-	s.etag = resp.Header.Get("ETag")
-	if err := verify(data); err != nil {
-		return nil, fmt.Errorf("verify object: %w", err)
-	}
-	return data, nil
-}
-
-// verify checks all of data. Opening alone only reads the metadata, which
-// sits at the end and survives damage to the rest.
-func verify(data []byte) error {
-	reader, err := maxminddb.OpenBytes(data)
-	if err != nil {
-		return err
-	}
-	return reader.Verify()
-}
-
-func (s *s3Source) credentials() (s3Credentials, error) {
-	accessKeyID, err := readSecret("geoip.s3.access_key_id_file", s.cfg.AccessKeyIDFile)
-	if err != nil {
-		return s3Credentials{}, err
-	}
-	secretAccessKey, err := readSecret("geoip.s3.secret_access_key_file", s.cfg.SecretAccessKeyFile)
-	if err != nil {
-		return s3Credentials{}, err
-	}
-	return s3Credentials{accessKeyID: accessKeyID, secretAccessKey: secretAccessKey}, nil
 }
 
 func readSecret(setting, path string) (string, error) {
@@ -117,11 +70,44 @@ func readSecret(setting, path string) (string, error) {
 	return strings.TrimRight(string(data), "\r\n"), nil
 }
 
-// s3Error names the S3 error code, which says more than the HTTP status.
-func s3Error(resp *http.Response) error {
-	var document struct{ Code string }
-	if err := xml.NewDecoder(io.LimitReader(resp.Body, maxS3ErrorBytes)).Decode(&document); err != nil {
-		return fmt.Errorf("get object: %s", resp.Status)
+func (s *s3Source) latest(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	input := &s3.GetObjectInput{Bucket: &s.bucket, Key: &s.key}
+	if s.etag != "" {
+		input.IfNoneMatch = aws.String(s.etag)
 	}
-	return fmt.Errorf("get object: %s: %s", resp.Status, document.Code)
+	object, err := s.client.GetObject(ctx, input)
+	if isNotModified(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer object.Body.Close()
+	data, err := io.ReadAll(object.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read object: %w", err)
+	}
+	s.etag = aws.ToString(object.ETag)
+	if err := verify(data); err != nil {
+		return nil, fmt.Errorf("verify object: %w", err)
+	}
+	return data, nil
+}
+
+func isNotModified(err error) bool {
+	var response *smithyhttp.ResponseError
+	return errors.As(err, &response) && response.HTTPStatusCode() == http.StatusNotModified
+}
+
+// verify checks all of data. Opening alone only reads the metadata, which
+// sits at the end and survives damage to the rest.
+func verify(data []byte) error {
+	reader, err := maxminddb.OpenBytes(data)
+	if err != nil {
+		return err
+	}
+	return reader.Verify()
 }

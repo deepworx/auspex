@@ -176,8 +176,8 @@ const s3ServerConfig = `{"identities": [
   ]}
 ]}`
 
-// S3Server is a real S3 implementation, to show what FakeS3 can't: that
-// servers accept Auspex's request signatures and conditional GETs.
+// S3Server is a real S3 implementation, to show what FakeS3 can't: that an
+// S3-compatible server accepts Auspex's signed conditional GETs.
 type S3Server struct {
 	// Endpoint is the URL for geoip.s3.endpoint.
 	Endpoint string
