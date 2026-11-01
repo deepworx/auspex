@@ -19,7 +19,7 @@ go vet ./...
 go test -race -count=1 ./...
 ```
 
-The chart, example and alert rule tests also need `helm`, `kubeconform` and `promtool` on the `PATH` and skip without them. The container image test runs with `AUSPEX_IMAGE_TEST=1 go test -count=1 ./internal/image/`.
+The chart, example and alert rule tests also need `helm`, `kubeconform` and `promtool` on the `PATH` and skip without them. The GeoIP updater tests run the sidecar on its image through `docker` and skip without it. The container image test runs with `AUSPEX_IMAGE_TEST=1 go test -count=1 ./internal/image/`.
 
 ## Conduct
 

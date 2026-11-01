@@ -38,7 +38,8 @@ func TestGeoIPUpdaterSidecar(t *testing.T) {
 		t.Errorf("image = %s, want ghcr.io/maxmind/geoipupdate", updater.Image)
 	}
 	assertEqual(t, "GEOIPUPDATE_EDITION_IDS", env(*updater, "GEOIPUPDATE_EDITION_IDS"), "GeoLite2-City GeoLite2-ASN")
-	assertEqual(t, "GEOIPUPDATE_FREQUENCY", env(*updater, "GEOIPUPDATE_FREQUENCY"), "6")
+	assertEqual(t, "UPDATE_INTERVAL_SECONDS", env(*updater, "UPDATE_INTERVAL_SECONDS"), "259200")
+	assertEqual(t, "RETRY_INTERVAL_SECONDS", env(*updater, "RETRY_INTERVAL_SECONDS"), "3600")
 	for envName, key := range map[string]string{
 		"GEOIPUPDATE_ACCOUNT_ID_FILE":  "accountID",
 		"GEOIPUPDATE_LICENSE_KEY_FILE": "licenseKey",
@@ -75,19 +76,43 @@ func TestGeoIPUpdaterSidecar(t *testing.T) {
 	assertEqual(t, "asn database", path.Base(geo.ASNDatabase), "GeoLite2-ASN.mmdb")
 }
 
-func TestGeoIPUpdaterEditionsAndFrequencyAreConfigurable(t *testing.T) {
+func TestGeoIPUpdaterEditionsAndIntervalsAreConfigurable(t *testing.T) {
 	updater := container(deployment(t, render(t, requiredValues, geoipUpdaterValues, `
 geoip:
   updater:
     editions: [GeoIP2-City, GeoLite2-ASN]
     frequencyHours: 24
+    retryMinutes: 15
 `)).Spec.Template.Spec, "geoipupdate")
 	if updater == nil {
 		t.Fatal("no geoipupdate container")
 	}
 
 	assertEqual(t, "GEOIPUPDATE_EDITION_IDS", env(*updater, "GEOIPUPDATE_EDITION_IDS"), "GeoIP2-City GeoLite2-ASN")
-	assertEqual(t, "GEOIPUPDATE_FREQUENCY", env(*updater, "GEOIPUPDATE_FREQUENCY"), "24")
+	assertEqual(t, "UPDATE_INTERVAL_SECONDS", env(*updater, "UPDATE_INTERVAL_SECONDS"), "86400")
+	assertEqual(t, "RETRY_INTERVAL_SECONDS", env(*updater, "RETRY_INTERVAL_SECONDS"), "900")
+}
+
+func TestGeoIPUpdaterRejectsIntervalsThatWouldSpin(t *testing.T) {
+	for _, value := range []string{"frequencyHours", "retryMinutes"} {
+		t.Run(value, func(t *testing.T) {
+			out := renderError(t, requiredValues, geoipUpdaterValues, "geoip: {updater: {"+value+": 0}}")
+			if !strings.Contains(out, "geoip.updater."+value) {
+				t.Errorf("error does not name geoip.updater.%s:\n%s", value, out)
+			}
+		})
+	}
+}
+
+func TestGeoIPUpdaterHasNoProbes(t *testing.T) {
+	updater := container(deployment(t, render(t, requiredValues, geoipUpdaterValues)).Spec.Template.Spec, "geoipupdate")
+	if updater == nil {
+		t.Fatal("no geoipupdate container")
+	}
+
+	if updater.ReadinessProbe != nil || updater.LivenessProbe != nil || updater.StartupProbe != nil {
+		t.Error("a probe on geoipupdate would let a failed update affect the pod")
+	}
 }
 
 func TestGeoIPUpdaterRequiresSecret(t *testing.T) {

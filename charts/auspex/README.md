@@ -115,16 +115,32 @@ Without them it runs without Geo/ASN. Set at most one of these; rendering
 fails if both are set:
 
 - `geoip.updater.enabled` adds a `geoipupdate` sidecar that downloads
-  `geoip.updater.editions` (default `GeoLite2-City GeoLite2-ASN`) every
-  `geoip.updater.frequencyHours` (default 6) into a shared `emptyDir`. The
-  MaxMind credentials come from the Secret `geoip.updater.existingSecret`,
-  keys `accountID` and `licenseKey`, passed as `*_FILE`:
+  `geoip.updater.editions` (default `GeoLite2-City GeoLite2-ASN`) into a shared
+  `emptyDir`. The MaxMind credentials come from the Secret
+  `geoip.updater.existingSecret`, keys `accountID` and `licenseKey`, passed as
+  `*_FILE`:
 
   ```sh
   kubectl create secret generic maxmind \
     --from-literal=accountID=<account id> \
     --from-literal=licenseKey=<license key>
   ```
+
+  A new pod's first run starts immediately. The next run follows
+  `geoip.updater.frequencyHours` (default 72) after a success and
+  `geoip.updater.retryMinutes` (default 60) after a failure, each with up to
+  10% random jitter so that pods started together don't update together. Both
+  values must be at least 1.
+
+  A failed run, whatever the cause, is logged and never ends the sidecar, and
+  Auspex doesn't need the databases to be Ready: a pod without them serves and
+  writes rows with type defaults in the Geo/ASN columns. `geoipupdate` output
+  appears in the sidecar's logs.
+
+  Each new database build costs one MaxMind download per pod at any interval up
+  to 24h, so only a longer interval saves downloads. A change to
+  `frequencyHours` or `retryMinutes` rolls the Deployment, and every new pod
+  downloads the databases once.
 
 - `geoip.volume` mounts any pod volume source holding the databases, for
   example `persistentVolumeClaim: {claimName: geoip}`.
