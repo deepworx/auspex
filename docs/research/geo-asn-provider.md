@@ -57,6 +57,8 @@ Question: which MMDB-format provider should Auspex use for Enrichment of the Cli
 
 ## Recommendation
 
+> Partly superseded: [ADR 0001](../adr/0001-auspex-fetches-geoip-databases-from-s3.md) lets Auspex fetch the databases from an operator's bucket. It still bundles no data.
+
 Build Enrichment against the **GeoIP2 MMDB schema**, with two configurable file paths (City, ASN) and atomic hot reload. Auspex does not download or bundle any data.
 
 - **deepworx internal (v1):** **MaxMind GeoLite City + ASN**, delivered by `geoipupdate` as a sidecar with a deepworx license key. It updates more often (ASN on every weekday) and includes accuracy radius. If anonymizer flags are needed later, **GeoIP City + Anonymous IP** works with the same schema, the same tooling and no code change. Settle the open licensing point above first.

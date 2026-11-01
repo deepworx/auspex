@@ -1,11 +1,13 @@
 // Package geoip enriches the Client Address with location and network owner
-// from operator-supplied GeoIP2-schema City and ASN MMDBs.
+// from operator-supplied GeoIP2-schema City and ASN MMDBs, read from local
+// files or fetched from an S3-compatible bucket.
 package geoip
 
 import (
 	"context"
 	"log/slog"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -16,8 +18,8 @@ import (
 	"github.com/deepworx/auspex/internal/row"
 )
 
-// PollInterval is how often the MMDB files are checked for changes.
-const PollInterval = 10 * time.Second
+// filePollInterval is how often local MMDB files are checked for changes.
+const filePollInterval = 10 * time.Second
 
 // Database names (label database).
 const (
@@ -43,34 +45,32 @@ type Enricher struct {
 	lookups   *prometheus.CounterVec
 }
 
-// New loads whichever MMDBs exist now. Missing or unreadable files leave
-// that database unloaded until Run picks up a good file.
+// New loads whichever local MMDBs exist now. Missing or unreadable files
+// leave that database unloaded until Run picks up a good file. S3 objects are
+// left to Run, so the bucket can never delay startup.
 func New(cfg config.GeoIP, clk clock.WithTicker, reg prometheus.Registerer, logger *slog.Logger) *Enricher {
 	m := newMetrics(reg)
-	e := &Enricher{
-		clock:   clk,
-		city:    newDatabase(databaseCity, cfg.CityDatabase, m, logger),
-		asn:     newDatabase(databaseASN, cfg.ASNDatabase, m, logger),
-		lookups: m.lookups,
+	e := &Enricher{clock: clk, lookups: m.lookups}
+	if cfg.S3.Enabled() {
+		e.city = newDatabase(databaseCity, newS3Source(cfg.S3, cfg.S3.CityKey), cfg.S3.PollInterval, m, logger.With("key", cfg.S3.CityKey))
+		e.asn = newDatabase(databaseASN, newS3Source(cfg.S3, cfg.S3.ASNKey), cfg.S3.PollInterval, m, logger.With("key", cfg.S3.ASNKey))
+		return e
 	}
-	e.city.refresh()
-	e.asn.refresh()
+	cityLogger, asnLogger := logger.With("path", cfg.CityDatabase), logger.With("path", cfg.ASNDatabase)
+	e.city = newDatabase(databaseCity, newFileSource(cfg.CityDatabase, cityLogger), filePollInterval, m, cityLogger)
+	e.asn = newDatabase(databaseASN, newFileSource(cfg.ASNDatabase, asnLogger), filePollInterval, m, asnLogger)
+	_ = e.city.refresh(context.Background())
+	_ = e.asn.refresh(context.Background())
 	return e
 }
 
-// Run reloads changed MMDBs until ctx is cancelled.
+// Run keeps the MMDBs current until ctx is cancelled. Each database polls on
+// its own, so a slow or failing one does not hold up the other.
 func (e *Enricher) Run(ctx context.Context) {
-	ticker := e.clock.NewTicker(PollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C():
-			e.city.refresh()
-			e.asn.refresh()
-		}
-	}
+	var running sync.WaitGroup
+	running.Go(func() { e.city.watch(ctx, e.clock) })
+	running.Go(func() { e.asn.watch(ctx, e.clock) })
+	running.Wait()
 }
 
 // ForStream implements enrich.Enricher.
