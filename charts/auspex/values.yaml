@@ -49,8 +49,8 @@ als:
       renewBefore: ""
 
 # Geo/ASN data (MaxMind MMDB files) for client address enrichment. Set at most
-# one of updater.enabled and volume; with neither, Auspex runs without
-# Geo/ASN. The chart injects the database paths into the config.
+# one of updater.enabled, volume and s3.enabled; with none, Auspex runs without
+# Geo/ASN. The chart injects the database paths or the bucket into the config.
 geoip:
   updater:
     # geoipupdate sidecar that downloads the databases into a shared emptyDir.
@@ -79,6 +79,27 @@ geoip:
         memory: 32Mi
       limits:
         memory: 32Mi
+  # Auspex loads the databases from an S3-compatible bucket into memory, with
+  # no sidecar and no volume. Set config.geoip.s3.request_timeout (default 5m)
+  # to bound each request differently.
+  s3:
+    enabled: false
+    # Base URL of the S3 API. Objects are addressed as endpoint/bucket/key.
+    # Required when enabled.
+    endpoint: ""
+    # Required when enabled, as are bucket and existingSecret.
+    region: ""
+    bucket: ""
+    # Objects in the bucket. Leave one empty to skip that database.
+    cityKey: GeoLite2-City.mmdb
+    asnKey: GeoLite2-ASN.mmdb
+    # How often the objects are checked for a new version. A failed check is
+    # retried within a minute.
+    pollInterval: 1h
+    # Secret with read-only credentials for the bucket.
+    existingSecret: ""
+    accessKeyIdKey: accessKeyId
+    secretAccessKeyKey: secretAccessKey
   # Bring-your-own volume holding the databases, as a pod volume source
   # (e.g. persistentVolumeClaim: {claimName: geoip}).
   volume: {}
@@ -148,7 +169,8 @@ metrics:
         for: 10m
         severity: warning
       # A configured MMDB is not loaded or older than maxAgeDays. Renders only
-      # when Geo/ASN data is configured (geoip.updater or geoip.volume).
+      # when Geo/ASN data is configured (geoip.updater, geoip.volume or
+      # geoip.s3).
       geoipDatabaseStale:
         enabled: true
         maxAgeDays: 14

@@ -2,6 +2,7 @@
 {{- $alsTLSSecret := include "auspex.alsTLSSecretName" . }}
 {{- $geoipVolume := include "auspex.geoipVolume" . }}
 {{- $updater := .Values.geoip.updater }}
+{{- $geoipS3 := .Values.geoip.s3 }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -135,6 +136,11 @@ spec:
               mountPath: /var/lib/auspex/geoip
               readOnly: true
             {{- end }}
+            {{- if $geoipS3.enabled }}
+            - name: geoip-s3-credentials
+              mountPath: /etc/auspex/geoip-s3
+              readOnly: true
+            {{- end }}
         {{- if $updater.enabled }}
         - name: geoipupdate
           image: "{{ $updater.image.repository }}:{{ $updater.image.tag }}"
@@ -227,6 +233,16 @@ spec:
         {{- with $geoipVolume }}
         - name: geoip
           {{- . | nindent 10 }}
+        {{- end }}
+        {{- if $geoipS3.enabled }}
+        - name: geoip-s3-credentials
+          secret:
+            secretName: {{ $geoipS3.existingSecret }}
+            items:
+              - key: {{ $geoipS3.accessKeyIdKey }}
+                path: access-key-id
+              - key: {{ $geoipS3.secretAccessKeyKey }}
+                path: secret-access-key
         {{- end }}
         {{- if $updater.enabled }}
         - name: geoipupdate-credentials

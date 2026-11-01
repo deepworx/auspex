@@ -12,7 +12,7 @@ Commit messages and pull request titles follow [Conventional Commits](https://ww
 
 ## Development
 
-Requires the Go version in `go.mod` and Docker; the tests start a ClickHouse container per test binary.
+Requires the Go version in `go.mod` and Docker; the tests start a ClickHouse container per test binary, and one S3 test starts a SeaweedFS container.
 
 ```sh
 go vet ./...

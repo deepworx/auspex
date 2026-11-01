@@ -23,6 +23,9 @@ The processing of one Log Source's stream into Enriched Access Logs: each Access
 The account of every Access Log Entry from being received until it is inserted into the warehouse or dropped for a reason; an entry received but neither inserted nor dropped yet is in flight.
 _Avoid_: accounting, counters
 
+**GeoIP Source**:
+Where a pod gets its City and ASN databases: an updater sidecar, a volume, or an S3-compatible bucket Auspex fetches them from.
+
 **Client Address**:
 The address of the party that originated the request, as determined by the Log Source after trusted-proxy handling.
 _Avoid_: source IP, remote IP

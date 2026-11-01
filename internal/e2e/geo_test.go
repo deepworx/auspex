@@ -46,11 +46,7 @@ func withGeoIP(city, asn string) harness.Option {
 // geoipupdate does.
 func installMMDB(t *testing.T, dst, name string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "geoip", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFileAtomic(t, dst, data)
+	writeFileAtomic(t, dst, testMMDB(t, name))
 }
 
 func mustInstallMMDB(dst, name string) {
@@ -194,10 +190,7 @@ func TestUndecodableRecordCountsAsErrorAndKeepsTypeDefaults(t *testing.T) {
 // turned from a map into a uint16, so it is found but can't be decoded.
 func corruptRecord(t *testing.T, name, ip string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "geoip", name))
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := testMMDB(t, name)
 	reader, err := maxminddb.OpenBytes(bytes.Clone(data))
 	if err != nil {
 		t.Fatal(err)
