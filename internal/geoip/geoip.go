@@ -40,7 +40,7 @@ var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 // Enricher fills the Geo/ASN columns of each row from its Client Address.
 // It needs no per-stream state, so it is its own StreamEnricher.
 type Enricher struct {
-	clock     clock.WithTicker
+	clock     clock.Clock
 	city, asn *database
 	lookups   *prometheus.CounterVec
 }
@@ -48,7 +48,7 @@ type Enricher struct {
 // New loads whichever local MMDBs exist now. Missing or unreadable files
 // leave that database unloaded until Run picks up a good file. S3 objects are
 // left to Run, so the bucket can never delay startup.
-func New(cfg config.GeoIP, clk clock.WithTicker, reg prometheus.Registerer, logger *slog.Logger) *Enricher {
+func New(cfg config.GeoIP, clk clock.Clock, reg prometheus.Registerer, logger *slog.Logger) *Enricher {
 	m := newMetrics(reg)
 	e := &Enricher{clock: clk, lookups: m.lookups}
 	if cfg.S3.Enabled() {

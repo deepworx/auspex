@@ -1,6 +1,7 @@
 package geoip_test
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/netip"
@@ -264,6 +265,24 @@ func TestCorruptObjectIsRejectedOnce(t *testing.T) {
 	if n := s3.Downloads(cityKey); n != 2 {
 		t.Errorf("downloads = %d, want the first version and the corrupt one", n)
 	}
+	if got := f.enrich(); got.ClientCity != "Linköping" {
+		t.Errorf("city = %q, want the last good data", got.ClientCity)
+	}
+}
+
+func TestObjectDamagedBehindIntactMetadataIsRejected(t *testing.T) {
+	t.Parallel()
+	s3 := bucketWithDatabases(t)
+	f := running(t, s3)
+	f.awaitLoaded()
+
+	damaged := bytes.Clone(cityDB(t))
+	for i := range len(damaged) / 2 {
+		damaged[i] = 0xff
+	}
+	s3.Put(cityKey, damaged)
+	f.await(pollInterval, "the rejection", func() bool { return f.reloads("city", "failure") == 1 })
+
 	if got := f.enrich(); got.ClientCity != "Linköping" {
 		t.Errorf("city = %q, want the last good data", got.ClientCity)
 	}

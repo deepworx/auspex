@@ -115,6 +115,7 @@ func TestValidateRejectsInvalidGeoIPS3(t *testing.T) {
 		{"no secret key", "  s3:" + without("secret_access_key_file"), "geoip.s3.secret_access_key_file is required"},
 		{"no object key", "  s3:" + strings.ReplaceAll(without("city_key"), "    asn_key: GeoLite2-ASN.mmdb\n", ""), "geoip.s3 needs city_key or asn_key"},
 		{"only a poll interval", "  s3:\n    poll_interval: 2h\n", "geoip.s3.endpoint is required"},
+		{"only zero durations", "  s3:\n    poll_interval: 0s\n    request_timeout: 0s\n", "geoip.s3.endpoint is required"},
 		{"non-positive poll interval", "  s3:" + complete + "    poll_interval: 0s\n", "geoip.s3.poll_interval must be positive"},
 		{"non-positive request timeout", "  s3:" + complete + "    request_timeout: 0s\n", "geoip.s3.request_timeout must be positive"},
 	}

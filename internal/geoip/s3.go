@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oschwald/maxminddb-golang/v2"
+
 	"github.com/deepworx/auspex/internal/config"
 )
 
@@ -79,7 +81,20 @@ func (s *s3Source) latest(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("read object: %w", err)
 	}
 	s.etag = resp.Header.Get("ETag")
+	if err := verify(data); err != nil {
+		return nil, fmt.Errorf("verify object: %w", err)
+	}
 	return data, nil
+}
+
+// verify checks all of data. Opening alone only reads the metadata, which
+// sits at the end and survives damage to the rest.
+func verify(data []byte) error {
+	reader, err := maxminddb.OpenBytes(data)
+	if err != nil {
+		return err
+	}
+	return reader.Verify()
 }
 
 func (s *s3Source) credentials() (s3Credentials, error) {
@@ -94,10 +109,10 @@ func (s *s3Source) credentials() (s3Credentials, error) {
 	return s3Credentials{accessKeyID: accessKeyID, secretAccessKey: secretAccessKey}, nil
 }
 
-func readSecret(key, path string) (string, error) {
+func readSecret(setting, path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", key, err)
+		return "", fmt.Errorf("%s: %w", setting, err)
 	}
 	return strings.TrimRight(string(data), "\r\n"), nil
 }

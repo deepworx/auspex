@@ -168,9 +168,10 @@ fails if more than one is set:
   request, so an unchanged object isn't downloaded again. Each database is
   fetched on its own. A new version is loaded into memory, validated and then
   swapped in without a restart. Old and new are both held in memory during the
-  swap, so leave room in `resources.limits.memory` for twice the size of the
-  databases. A corrupt object keeps the last good database and is counted once
-  in `auspex_geoip_reloads_total{result="failure"}`.
+  swap, and the download's buffers add to that for a moment, so leave room in
+  `resources.limits.memory` for about three times the size of the databases. A
+  corrupt object keeps the last good database and is counted once in
+  `auspex_geoip_reloads_total{result="failure"}`.
 
   Auspex never waits for the bucket. If it can't be reached, a running pod
   keeps its last good databases, a new pod serves and writes rows with type

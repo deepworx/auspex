@@ -46,13 +46,15 @@ func defaultGeoIPS3() GeoIPS3 {
 	return GeoIPS3{PollInterval: time.Hour, RequestTimeout: 5 * time.Minute}
 }
 
-// Enabled reports whether any S3 setting is set.
+// Enabled reports whether a bucket, object or credential is set. Durations
+// alone don't turn the source on.
 func (s GeoIPS3) Enabled() bool {
-	return s != GeoIPS3{} && s != defaultGeoIPS3()
+	s.PollInterval, s.RequestTimeout = 0, 0
+	return s != GeoIPS3{}
 }
 
 func (g GeoIP) validate() []error {
-	if !g.S3.Enabled() {
+	if g.S3 == defaultGeoIPS3() {
 		return nil
 	}
 	errs := g.S3.validate()
