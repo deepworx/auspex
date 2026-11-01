@@ -46,7 +46,8 @@ keys itself and overrides them in `config`:
 | `als.listen_address` | `:<service.grpcPort>` |
 | `admin.listen_address` | `:<service.adminPort>` |
 | `als.tls.cert_file` / `key_file` | `/etc/auspex/als-tls/tls.crt` / `tls.key`, when `als.tls.mode` is not `none` |
-| `geoip.city_database` / `asn_database` | `/var/lib/auspex/geoip/<geoip.cityFile>` / `<geoip.asnFile>`, when GeoIP is set up |
+| `geoip.city_database` / `asn_database` | `/var/lib/auspex/geoip/<geoip.cityFile>` / `<geoip.asnFile>`, with `geoip.updater` or `geoip.volume` |
+| `geoip.s3` | The `geoip.s3` values, with `access_key_id_file` and `secret_access_key_file` under `/etc/auspex/geoip-s3/`, when `geoip.s3.enabled` |
 
 Auspex writes to `<config.clickhouse.database>.<config.clickhouse.table>`,
 by default `auspex.access_logs`. A different table name needs a matching copy
@@ -112,7 +113,7 @@ certificates (mTLS) are not supported.
 
 Auspex enriches client addresses from MaxMind City and ASN databases (MMDB).
 Without them it runs without Geo/ASN. Set at most one of these; rendering
-fails if both are set:
+fails if more than one is set:
 
 - `geoip.updater.enabled` adds a `geoipupdate` sidecar that downloads
   `geoip.updater.editions` (default `GeoLite2-City GeoLite2-ASN`) into a shared
@@ -144,6 +145,39 @@ fails if both are set:
 
 - `geoip.volume` mounts any pod volume source holding the databases, for
   example `persistentVolumeClaim: {claimName: geoip}`.
+
+- `geoip.s3.enabled` makes Auspex load the databases from an S3-compatible
+  bucket that something else fills, so pods need no MaxMind access and a
+  rollout costs no MaxMind downloads. It adds no sidecar and no volume: the
+  databases are held in memory only. Set `geoip.s3.endpoint`, `region` and
+  `bucket`; objects are addressed path-style, as `<endpoint>/<bucket>/<key>`.
+  Read-only credentials come from the Secret `geoip.s3.existingSecret`, keys
+  `accessKeyId` and `secretAccessKey` (`accessKeyIdKey` and
+  `secretAccessKeyKey` change the names), passed as files and read for every
+  request, so a rotated Secret takes effect without a restart:
+
+  ```sh
+  kubectl create secret generic geoip-bucket \
+    --from-literal=accessKeyId=<access key id> \
+    --from-literal=secretAccessKey=<secret access key>
+  ```
+
+  Auspex checks `geoip.s3.cityKey` and `asnKey` (defaults
+  `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb`; leave one empty to skip that
+  database) every `geoip.s3.pollInterval` (default `1h`) with a conditional
+  request, so an unchanged object isn't downloaded again. Each database is
+  fetched on its own. A new version is loaded into memory, validated and then
+  swapped in without a restart. Old and new are both held in memory during the
+  swap, so leave room in `resources.limits.memory` for twice the size of the
+  databases. A corrupt object keeps the last good database and is counted once
+  in `auspex_geoip_reloads_total{result="failure"}`.
+
+  Auspex never waits for the bucket. If it can't be reached, a running pod
+  keeps its last good databases, a new pod serves and writes rows with type
+  defaults in the Geo/ASN columns, and failed checks are retried within a
+  minute and counted as `result="failure"`. Each request is bounded by
+  `config.geoip.s3.request_timeout` (default `5m`). Pods need egress to the
+  endpoint.
 
 `geoip.cityFile` and `geoip.asnFile` name the database files in the volume
 (defaults `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb`, which match the

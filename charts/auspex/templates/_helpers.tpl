@@ -84,8 +84,8 @@ when Geo/ASN is off.
 */}}
 {{- define "auspex.geoipVolume" -}}
 {{- $geoip := .Values.geoip }}
-{{- if and $geoip.updater.enabled $geoip.volume }}
-{{- fail "set only one of geoip.updater.enabled and geoip.volume" }}
+{{- if or (and $geoip.updater.enabled $geoip.volume) (and $geoip.s3.enabled (or $geoip.updater.enabled $geoip.volume)) }}
+{{- fail "set only one of geoip.updater.enabled, geoip.volume and geoip.s3.enabled" }}
 {{- end }}
 {{- if $geoip.updater.enabled }}
 {{- $_ := required "geoip.updater.existingSecret is required when geoip.updater.enabled" $geoip.updater.existingSecret }}
@@ -106,7 +106,22 @@ auspex.geoipConfig is the injected geoip config section.
 */}}
 {{- define "auspex.geoipConfig" -}}
 {{- $geoip := dict }}
-{{- if include "auspex.geoipVolume" . }}
+{{- $s3 := .Values.geoip.s3 }}
+{{- if $s3.enabled }}
+{{- $_ := required "geoip.s3.existingSecret is required when geoip.s3.enabled" $s3.existingSecret }}
+{{- if not (or $s3.cityKey $s3.asnKey) }}
+{{- fail "set geoip.s3.cityKey or geoip.s3.asnKey when geoip.s3.enabled" }}
+{{- end }}
+{{- $_ = set $geoip "s3" (dict
+  "endpoint" (required "geoip.s3.endpoint is required when geoip.s3.enabled" $s3.endpoint)
+  "region" (required "geoip.s3.region is required when geoip.s3.enabled" $s3.region)
+  "bucket" (required "geoip.s3.bucket is required when geoip.s3.enabled" $s3.bucket)
+  "city_key" $s3.cityKey
+  "asn_key" $s3.asnKey
+  "access_key_id_file" "/etc/auspex/geoip-s3/access-key-id"
+  "secret_access_key_file" "/etc/auspex/geoip-s3/secret-access-key"
+  "poll_interval" $s3.pollInterval) }}
+{{- else if include "auspex.geoipVolume" . }}
 {{- with .Values.geoip.cityFile }}
 {{- $_ := set $geoip "city_database" (printf "/var/lib/auspex/geoip/%s" .) }}
 {{- end }}

@@ -2,7 +2,10 @@
 {{- if $rule.enabled }}
 {{- $alerts := $rule.rules }}
 {{- $geoipDatabases := list }}
-{{- if include "auspex.geoipVolume" . }}
+{{- if .Values.geoip.s3.enabled }}
+{{- if .Values.geoip.s3.cityKey }}{{ $geoipDatabases = append $geoipDatabases "city" }}{{ end }}
+{{- if .Values.geoip.s3.asnKey }}{{ $geoipDatabases = append $geoipDatabases "asn" }}{{ end }}
+{{- else if include "auspex.geoipVolume" . }}
 {{- if .Values.geoip.cityFile }}{{ $geoipDatabases = append $geoipDatabases "city" }}{{ end }}
 {{- if .Values.geoip.asnFile }}{{ $geoipDatabases = append $geoipDatabases "asn" }}{{ end }}
 {{- end }}
