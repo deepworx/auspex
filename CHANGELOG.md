@@ -9,6 +9,18 @@ Minimum schema version: 1
 ### Schema
 - None.
 
+## [0.4.0](https://github.com/deepworx/auspex/compare/v0.3.0...v0.4.0) (2026-11-01)
+
+
+### Features
+
+* **geoip:** load databases from S3 (DWX-548) ([#13](https://github.com/deepworx/auspex/issues/13)) ([0022e45](https://github.com/deepworx/auspex/commit/0022e45403b8f74e42fffe882961961abd73ee34))
+
+
+### Bug Fixes
+
+* **chart:** survive failed GeoIP updates (DWX-547) ([#11](https://github.com/deepworx/auspex/issues/11)) ([e55eb95](https://github.com/deepworx/auspex/commit/e55eb95b493b5f0552f3f06a0adae82dfd2b3be7))
+
 ## [0.3.0](https://github.com/deepworx/auspex/compare/v0.2.0...v0.3.0) (2026-10-30)
 
 Minimum schema version: 1
