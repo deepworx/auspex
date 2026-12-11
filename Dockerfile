@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM --platform=$BUILDPLATFORM golang:1.27.1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev

@@ -254,7 +254,7 @@ clickhouse:
 pipeline:
   flush_interval: soon
 `,
-			wantErr: "cannot unmarshal !!str `soon` into time.Duration",
+			wantErr: "cannot construct !!str `soon` into time.Duration",
 		},
 	}
 	for _, tt := range tests {

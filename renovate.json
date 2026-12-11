@@ -6,13 +6,25 @@
     "schedule:earlyMondays",
     "customManagers:githubActionsVersions"
   ],
-  "postUpdateOptions": ["gomodTidy"],
+  "postUpdateOptions": ["gomodTidy", "gomodUpdateImportPaths"],
   "packageRules": [
     {
       "description": "Runtime dependencies ship in the image or chart, so they land in the changelog",
       "matchManagers": ["gomod", "dockerfile", "helm-values"],
       "semanticCommitType": "fix",
       "semanticCommitScope": "deps"
+    },
+    {
+      "description": "Minor and patch Go module updates come as one weekly PR; majors stay separate",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "Go modules"
+    },
+    {
+      "description": "The image builds with the go.mod toolchain that CI tests with, so both move together",
+      "matchDepNames": ["go", "golang"],
+      "matchDatasources": ["docker", "golang-version"],
+      "groupName": "Go toolchain"
     },
     {
       "description": "CI actions and tools only touch the pipeline, so one weekly PR is enough",

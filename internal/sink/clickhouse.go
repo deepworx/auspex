@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strings"
@@ -80,6 +81,9 @@ func Open(cfg config.ClickHouse, clk clock.Clock, reg prometheus.Registerer) (*C
 			"async_insert":                  1,
 			"wait_for_async_insert":         1,
 			"distributed_foreground_insert": 1,
+			// The server must give up on an attempt when the client does, so
+			// an abandoned attempt never races its retry past deduplication.
+			"max_execution_time": maxExecutionSeconds(cfg.InsertTimeout),
 		},
 	})
 	if err != nil {
@@ -104,6 +108,10 @@ func newClickHouse(w warehouse, cfg config.ClickHouse, clk clock.Clock, reg prom
 }
 
 func tableName(cfg config.ClickHouse) string { return cfg.Database + "." + cfg.Table }
+
+// maxExecutionSeconds rounds up to whole seconds, since ClickHouse reads 0
+// as no limit.
+func maxExecutionSeconds(d time.Duration) int { return int(math.Ceil(d.Seconds())) }
 
 // Write inserts rows as one batch. A retryable failure resends the identical
 // batch with the same deduplication token up to the configured number of
