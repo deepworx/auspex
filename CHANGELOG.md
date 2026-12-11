@@ -9,6 +9,13 @@ Minimum schema version: 1
 ### Schema
 - None.
 
+## [0.4.1](https://github.com/deepworx/auspex/compare/v0.4.0...v0.4.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** update dependencies ([#31](https://github.com/deepworx/auspex/issues/31)) ([a7d8377](https://github.com/deepworx/auspex/commit/a7d8377a0a873b6672634f25457e1ee1ba045dfc))
+
 ## [0.4.0](https://github.com/deepworx/auspex/compare/v0.3.0...v0.4.0) (2026-11-01)
 
 
