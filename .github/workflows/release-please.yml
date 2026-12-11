@@ -23,8 +23,11 @@ concurrency:
 env:
   IMAGE: ghcr.io/deepworx/auspex
   CHART_REGISTRY: oci://ghcr.io/deepworx/charts
+  # renovate: datasource=github-releases depName=helm/helm
   HELM_VERSION: v4.3.0
+  # renovate: datasource=github-releases depName=sigstore/cosign
   COSIGN_VERSION: v3.1.4
+  # renovate: datasource=github-releases depName=anchore/syft
   SYFT_VERSION: v1.55.0
   SIGNING_IDENTITY: https://github.com/deepworx/auspex/.github/workflows/release-please.yml@refs/heads/main
   SIGNING_ISSUER: https://token.actions.githubusercontent.com

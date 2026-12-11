@@ -1,0 +1,25 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    "schedule:earlyMondays",
+    "customManagers:githubActionsVersions"
+  ],
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "Runtime dependencies ship in the image or chart, so they land in the changelog",
+      "matchManagers": ["gomod", "dockerfile", "helm-values"],
+      "semanticCommitType": "fix",
+      "semanticCommitScope": "deps"
+    },
+    {
+      "description": "CI actions and tools only touch the pipeline, so one weekly PR is enough",
+      "matchManagers": ["github-actions", "custom.regex"],
+      "groupName": "CI dependencies",
+      "semanticCommitType": "chore",
+      "semanticCommitScope": "ci"
+    }
+  ]
+}

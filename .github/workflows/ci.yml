@@ -11,8 +11,11 @@ permissions:
   contents: read
 
 env:
+  # renovate: datasource=github-releases depName=helm/helm
   HELM_VERSION: v4.3.0
+  # renovate: datasource=github-releases depName=yannh/kubeconform
   KUBECONFORM_VERSION: v0.8.0
+  # renovate: datasource=github-releases depName=prometheus/prometheus extractVersion=^v(?<version>.+)$
   PROMETHEUS_VERSION: 3.14.0
 
 jobs:
